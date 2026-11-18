@@ -1,4 +1,6 @@
+import { createElement, type ReactNode } from 'react'
 import { act, renderHook } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => {
@@ -63,6 +65,15 @@ vi.mock('../services/api', () => ({
 
 import { useAgentRun } from './useAgentRun'
 
+function makeWrapper() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  })
+  return function Wrapper({ children }: { children: ReactNode }) {
+    return createElement(QueryClientProvider, { client }, children)
+  }
+}
+
 describe('useAgentRun.attach', () => {
   beforeEach(() => {
     window.history.replaceState({}, '', '/workspace')
@@ -77,6 +88,7 @@ describe('useAgentRun.attach', () => {
     })
     mocks.listArtifacts.mockResolvedValue([])
     mocks.listApprovals.mockResolvedValue([])
+    mocks.decideApproval.mockReset()
   })
 
   afterEach(() => {
@@ -84,7 +96,9 @@ describe('useAgentRun.attach', () => {
   })
 
   it('attach 观察已有 run：连接 SSE 且不创建任务', async () => {
-    const { result } = renderHook(() => useAgentRun())
+    const { result } = renderHook(() => useAgentRun(), {
+      wrapper: makeWrapper(),
+    })
     let promise: Promise<void>
     act(() => {
       promise = result.current.attach('run-9')
@@ -114,7 +128,9 @@ describe('useAgentRun.attach', () => {
         resolveArtifacts = resolve
       }),
     )
-    const { result } = renderHook(() => useAgentRun())
+    const { result } = renderHook(() => useAgentRun(), {
+      wrapper: makeWrapper(),
+    })
     await act(async () => {
       await result.current.attach('old-run')
     })
@@ -149,7 +165,9 @@ describe('useAgentRun.attach', () => {
         }),
       )
       .mockResolvedValueOnce({ run_id: 'new-run', status: 'running', steps: [] })
-    const { result } = renderHook(() => useAgentRun())
+    const { result } = renderHook(() => useAgentRun(), {
+      wrapper: makeWrapper(),
+    })
     await act(async () => {
       await result.current.attach('old-run')
     })
@@ -169,7 +187,9 @@ describe('useAgentRun.attach', () => {
         resolveCreate = resolve
       }),
     )
-    const { result } = renderHook(() => useAgentRun())
+    const { result } = renderHook(() => useAgentRun(), {
+      wrapper: makeWrapper(),
+    })
     let starting!: Promise<string>
     act(() => {
       starting = result.current.start('old objective')
@@ -185,8 +205,45 @@ describe('useAgentRun.attach', () => {
     expect(mocks.instances).toHaveLength(0)
   })
 
+  it('test_decide_refreshes_run_and_paper_after_real_result', async () => {
+    const { result } = renderHook(() => useAgentRun(), {
+      wrapper: makeWrapper(),
+    })
+    await act(async () => {
+      await result.current.attach('run-9')
+    })
+    mocks.getRun.mockClear()
+    mocks.listApprovals.mockClear()
+    mocks.decideApproval.mockResolvedValueOnce({
+      approval_id: 1,
+      status: 'approved',
+      order_id: 'paper-9',
+    })
+
+    let outcome: unknown
+    await act(async () => {
+      outcome = await result.current.decide(1, 'approved')
+    })
+
+    expect(outcome).toEqual({
+      approval_id: 1,
+      status: 'approved',
+      order_id: 'paper-9',
+    })
+    expect(mocks.decideApproval).toHaveBeenCalledWith(
+      'run-9',
+      1,
+      'approved',
+      expect.anything(),
+    )
+    expect(mocks.getRun).toHaveBeenCalledWith('run-9')
+    expect(mocks.listApprovals).toHaveBeenCalledWith('run-9')
+  })
+
   it('attach 后流式事件合并进 events', async () => {
-    const { result } = renderHook(() => useAgentRun())
+    const { result } = renderHook(() => useAgentRun(), {
+      wrapper: makeWrapper(),
+    })
     let promise: Promise<void>
     act(() => {
       promise = result.current.attach('run-9')

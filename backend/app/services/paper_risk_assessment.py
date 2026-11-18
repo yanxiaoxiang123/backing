@@ -133,7 +133,10 @@ def assess_paper_risk(db: Session, run_id: str, request: PortfolioRiskRequest, *
     costs = ExecutionCosts()
     for order in pending:
         if order.side == "buy":
-            reference = order.limit_price or market[order.stock_code].price * (1 + costs.slippage_rate)
+            # Legacy daily risk arithmetic is float; Decimal ledger values are
+            # narrowed only at this compatibility boundary.
+            limit_price = float(order.limit_price) if order.limit_price is not None else None
+            reference = limit_price or market[order.stock_code].price * (1 + costs.slippage_rate)
             amount = reference * order.quantity
             reserved_cash += amount + costs.fees("buy", amount)
             pending_buys[order.stock_code] = pending_buys.get(order.stock_code, 0) + order.quantity

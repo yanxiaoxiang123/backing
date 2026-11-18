@@ -112,8 +112,15 @@ async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
             code=exc.error_code,
             message=exc.detail,
             provider=provider if isinstance(exc, ExternalServiceError) else None,
-            retryable=retryable if isinstance(exc, ExternalServiceError) else None,
-            extra=extra if isinstance(exc, ExternalServiceError) else None,
+            # ``retryable`` is part of the stable error contract for every
+            # AppError, not only external-dependency failures: clients (and
+            # the paper UI) must be able to distinguish a transient ledger
+            # lock/evidence gap from a permanent business conflict.
+            retryable=bool(retryable),
+            # Structured payloads (e.g. the historical company-action
+            # exclusion list) are part of the stable error contract regardless
+            # of the error family.
+            extra=extra or None,
         ),
     )
 

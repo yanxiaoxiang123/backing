@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text
 
 from app.models.models import Stock
-from app.models.market_data import SecurityObservation
+from app.models.market_data import MarketMetadataBatch, SecurityObservation
 from app.services.market_data import (
     as_date, history_gaps, open_sessions, store_action, store_bars,
     store_calendar, store_security, utcnow,
@@ -217,6 +217,8 @@ def sync_metadata(db: Session, code: str, start: date, end: date, *,
             batch_ids.append(store_metadata_batch(db, code, "dividend", dividends,
                                                   start=date(year, 1, 1), end=covered_end,
                                                   provider=provider.name).batch_id)
+            # This derived announcement time remains the historical/backtest
+            # interpretation; execution evidence reads the raw batch payload.
             for row in dividends:
                 published = row.get("dividPlanDate")
                 announced = (datetime.combine(as_date(published) + timedelta(days=1), daytime.min,
@@ -225,7 +227,31 @@ def sync_metadata(db: Session, code: str, start: date, end: date, *,
                              effective_date=as_date(row["dividOperateDate"]), announced_at=announced)
             db.commit()
             time.sleep(max(0, rate_limit_s))
-    return {"stock_code": code, "metadata_batch_ids": batch_ids}
+    # Report what was actually persisted, with the real observation time.  An
+    # execution caller must still re-read the batches; batch IDs alone are not
+    # proof of same-day completeness.
+    batches = (db.query(MarketMetadataBatch)
+               .filter(MarketMetadataBatch.batch_id.in_(batch_ids))
+               .order_by(MarketMetadataBatch.observed_at, MarketMetadataBatch.batch_id)
+               .all())
+    return {
+        "stock_code": code,
+        "metadata_batch_ids": batch_ids,
+        "observed_at": utcnow().isoformat(),
+        "completed": True,
+        "coverage": [
+            {
+                "batch_id": batch.batch_id,
+                "kind": batch.kind,
+                "start": batch.start_date.isoformat(),
+                "end": batch.end_date.isoformat(),
+                "observed_at": batch.observed_at.isoformat(),
+                "checksum": batch.checksum,
+            }
+            for batch in batches
+        ],
+        "limitations": ["derived_announcement_times_remain_for_backtests_only"],
+    }
 
 
 def calendar_quality(db: Session, code: str, start: date, end: date, *,

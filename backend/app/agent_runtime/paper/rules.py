@@ -18,8 +18,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 
-# A 股费用常量（2023-08-28 后费率）
+from app.agent_runtime.paper.money import estimate_fees
+
+# A 股费用常量（2023-08-28 后费率）。盘中执行使用 money.estimate_fees
+# 的 Decimal 版本；以下 float 常量保留给历史日线兼容入口。
 COMMISSION_RATE = 0.00025  # 佣金 0.025%
 MIN_COMMISSION = 5.0  # 最低佣金 5 元
 STAMP_TAX_RATE = 0.0005  # 印花税 0.05%（仅卖出）
@@ -85,14 +89,23 @@ def price_limit_pct(
 
 
 def compute_fees(side: str, notional: float) -> Fees:
-    """费用明细：佣金（最低 5 元）+ 卖出印花税 + 双边过户费。"""
-    commission = max(notional * COMMISSION_RATE, MIN_COMMISSION)
-    stamp_tax = notional * STAMP_TAX_RATE if side == "sell" else 0.0
-    transfer_fee = notional * TRANSFER_FEE_RATE
+    """旧日线费用入口：在兼容边界把 float 归一为 Decimal 后转回 float。
+
+    新的盘中执行路径必须直接使用 ``money.estimate_fees`` 并保持 Decimal；
+    这里只服务既有调用方，转换结果不得回流到资金计算。
+    """
+    if notional <= 0:
+        # Historical entry tolerated a zero notional; keep the old shape.
+        return Fees(
+            commission=MIN_COMMISSION,
+            stamp_tax=0.0,
+            transfer_fee=0.0,
+        )
+    precision = estimate_fees(side, Decimal(str(notional)), 1)
     return Fees(
-        commission=round(commission, 4),
-        stamp_tax=round(stamp_tax, 4),
-        transfer_fee=round(transfer_fee, 4),
+        commission=float(precision.commission),
+        stamp_tax=float(precision.stamp_tax),
+        transfer_fee=float(precision.transfer_fee),
     )
 
 

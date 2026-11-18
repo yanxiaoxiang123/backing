@@ -8,6 +8,11 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.agent_runtime.paper.errors import (
+    PaperEvidenceUnavailable,
+    PaperLedgerBusy,
+    PaperOrderNotExecutable,
+)
 from app.error_handlers import register_error_handlers
 from app.exceptions import (
     AppError,
@@ -61,6 +66,18 @@ def client():
     def app_error():
         raise AppError(detail="Internal boom")
 
+    @app.get("/paper-busy")
+    def paper_busy():
+        raise PaperLedgerBusy()
+
+    @app.get("/paper-evidence")
+    def paper_evidence():
+        raise PaperEvidenceUnavailable("quote unavailable")
+
+    @app.get("/paper-conflict")
+    def paper_conflict():
+        raise PaperOrderNotExecutable("order_state:filled")
+
     @app.get("/crash")
     def crash():
         raise RuntimeError("unexpected programming error")
@@ -112,6 +129,23 @@ class TestErrorContract:
         resp = client.get("/app-error")
         assert resp.status_code == 500
         assert resp.json()["error"]["code"] == "internal_error"
+
+    def test_retryable_app_errors_expose_retryable_true(self, client):
+        busy = client.get("/paper-busy")
+        assert busy.status_code == 409
+        assert busy.json()["error"]["code"] == "paper_ledger_busy"
+        assert busy.json()["error"]["retryable"] is True
+
+        evidence = client.get("/paper-evidence")
+        assert evidence.status_code == 503
+        assert evidence.json()["error"]["code"] == "paper_evidence_unavailable"
+        assert evidence.json()["error"]["retryable"] is True
+
+    def test_non_retryable_business_conflict_is_not_marked_retryable(self, client):
+        resp = client.get("/paper-conflict")
+        assert resp.status_code == 409
+        assert resp.json()["error"]["code"] == "paper_order_not_executable"
+        assert resp.json()["error"]["retryable"] is False
 
     def test_unhandled_exception_500_stable_code(self, client):
         resp = client.get("/crash")

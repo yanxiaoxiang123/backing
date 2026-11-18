@@ -101,6 +101,16 @@ def parse_quotes(text: str) -> dict[str, dict]:
             "open": open_, "high": high, "low": low, "volume": volume,
             "amount": amount * 10000, "change": change,
             "change_percent": percent, "market_at": market_at,
+            # Execution evidence is built from the provider's original decimal
+            # text, never from the display floats above.  ``volume_lots`` keeps
+            # Tencent's contract (lots); the evidence adapter converts to shares.
+            # ``market_at`` here is the untouched provider timestamp text.
+            "execution": {
+                "last_price": fields[3],
+                "previous_close": fields[4],
+                "volume_lots": fields[6],
+                "market_at": fields[30],
+            },
         }
     return records
 

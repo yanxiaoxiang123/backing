@@ -22,6 +22,7 @@ import {
   FileTextOutlined,
   RobotOutlined,
   SettingOutlined,
+  WalletOutlined,
 } from '@ant-design/icons'
 import { ConfigProvider, Modal, message } from 'antd'
 
@@ -43,6 +44,7 @@ const DLPrediction = lazy(() => import('./pages/DLPrediction'))
 const Watchlist = lazy(() => import('./pages/Watchlist'))
 const Login = lazy(() => import('./pages/Login'))
 const Screener = lazy(() => import('./pages/Screener'))
+const PaperTrading = lazy(() => import('./pages/PaperTrading'))
 import {
   bootstrapAuth,
   getAuthState,
@@ -75,6 +77,7 @@ const navGroups: Array<{ label: string; items: NavItem[] }> = [
     items: [
       { key: '/strategies', label: '策略研究', icon: <ExperimentOutlined /> },
       { key: '/portfolio', label: '组合研究', icon: <ExperimentOutlined /> },
+      { key: '/paper', label: '模拟盘', icon: <WalletOutlined /> },
       { key: '/dl-prediction', label: 'DL 预测', icon: <LineChartOutlined /> },
       { key: '/history', label: '回测历史', icon: <HistoryOutlined /> },
     ],
@@ -95,6 +98,7 @@ const pageTitles: Record<string, string> = {
   '/screener': '股票筛选',
   '/strategies': '策略研究',
   '/portfolio': '组合研究',
+  '/paper': '模拟盘',
   '/dl-prediction': 'DL 预测',
   '/history': '回测历史',
   '/agent': '分析报告',
@@ -472,6 +476,10 @@ function App() {
                   <Route
                     path="/portfolio"
                     element={page('PortfolioResearch', <PortfolioResearch />)}
+                  />
+                  <Route
+                    path="/paper"
+                    element={page('PaperTrading', <PaperTrading />)}
                   />
                   <Route
                     path="/backtest"

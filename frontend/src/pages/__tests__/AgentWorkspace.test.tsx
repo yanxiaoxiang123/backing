@@ -2,6 +2,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+
+const mockPaper = vi.hoisted(() => ({
+  getSummary: vi.fn(),
+  getOrders: vi.fn(),
+  getRiskSettings: vi.fn(),
+}))
+
+vi.mock('../../services/paper', () => ({
+  paperApi: mockPaper,
+  invalidatePaperState: vi.fn().mockResolvedValue(undefined),
+}))
 
 const mockRun = vi.hoisted(() => ({
   run: null as Record<string, unknown> | null,
@@ -87,15 +99,24 @@ vi.mock('../../components/charts/LazyECharts', () => ({
   ),
 }))
 
-function renderWorkspace(path = '/workspace') {
-  return render(
-    <MemoryRouter
-      initialEntries={[path]}
-      future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
-    >
-      <AgentWorkspace />
-    </MemoryRouter>,
+function workspaceNode(path = '/workspace') {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  })
+  return (
+    <QueryClientProvider client={client}>
+      <MemoryRouter
+        initialEntries={[path]}
+        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+      >
+        <AgentWorkspace />
+      </MemoryRouter>
+    </QueryClientProvider>
   )
+}
+
+function renderWorkspace(path = '/workspace') {
+  return render(workspaceNode(path))
 }
 
 beforeEach(() => {
@@ -124,6 +145,45 @@ beforeEach(() => {
   mockChat.send.mockReset().mockResolvedValue({ accepted: true, threadId: null })
   mockChat.stop.mockClear()
   mockChat.archive.mockClear()
+  mockPaper.getSummary.mockReset().mockResolvedValue({
+    account_id: 'default',
+    execution_mode: 'daily_open',
+    paused: false,
+    blockers: [],
+    settings_version: 4,
+    cash: '1000000.0000',
+    available_cash: '1000000.0000',
+    reserved_cash: '0.0000',
+    initial_cash: '1000000.0000',
+    receivable: '0.0000',
+    cumulative_fees: '0.0000',
+    dividend_income: '0.0000',
+    positions: [],
+    complete: true,
+    benchmark_available: true,
+    engine: {},
+  })
+  mockPaper.getOrders.mockReset().mockResolvedValue({
+    orders: [
+      {
+        order_id: 'paper-9',
+        source: 'agent',
+        execution_mode: 'intraday_snapshot',
+        status: 'pending_approval',
+        stock_code: 'sh.600000',
+        side: 'buy',
+        quantity: 1000,
+        limit_price: '10.5000',
+        valid_until: '2026-11-17T07:00:00+00:00',
+        approval_id: 11,
+        run_id: 'run-1',
+      },
+    ],
+    next_cursor: null,
+  })
+  mockPaper.getRiskSettings
+    .mockReset()
+    .mockResolvedValue({ version: 4, stops: { 'sh.600000': '0.0500' } })
 })
 
 describe('AgentWorkspace', () => {
@@ -362,11 +422,7 @@ describe('AgentWorkspace', () => {
     await act(async () => {})
     expect(screen.getByTestId('workspace-candles')).toHaveTextContent('old-date')
     mockChat.stockCode = 'sh.600000'
-    rerender(
-      <MemoryRouter>
-        <AgentWorkspace />
-      </MemoryRouter>,
-    )
+    rerender(workspaceNode())
     expect(screen.queryByTestId('workspace-candles')).toBeNull()
     expect(screen.getByText('暂无 sh.600000 的 K 线数据')).toBeInTheDocument()
     await act(async () => {
@@ -392,11 +448,7 @@ describe('AgentWorkspace', () => {
     mockChat.stockCode = 'sz.000001'
     const { rerender } = renderWorkspace()
     mockChat.stockCode = 'sh.600000'
-    rerender(
-      <MemoryRouter>
-        <AgentWorkspace />
-      </MemoryRouter>,
-    )
+    rerender(workspaceNode())
     const row = (date: string) => ({
       date,
       open: 1,
@@ -415,6 +467,149 @@ describe('AgentWorkspace', () => {
     expect(screen.getByTestId('workspace-candles')).not.toHaveTextContent('old-date')
   })
 
+  it('test_workspace_uses_account_mode_and_links_approval_order', async () => {
+    const user = userEvent.setup()
+    mockRun.run = {
+      run_id: 'run-1',
+      objective: '研究 sh.600000',
+      status: 'completed',
+      steps: [],
+    }
+    mockRun.approvals = [
+      {
+        id: 11,
+        action: 'paper.order',
+        summary: 'buy 1000 股 sh.600000 限价 10.5000',
+        direction: 'buy',
+        risk_summary:
+          '盘中快照限价单：批准时重新校验行情与风险，通过后才授权、冻结并报单',
+        expires_at: '2026-11-17T07:00:00+00:00',
+        status: 'pending',
+        order_id: 'paper-9',
+        execution_mode: 'intraday_snapshot',
+        source: 'agent',
+        risk_settings_version: 4,
+        valid_until: '2026-11-17T07:00:00+00:00',
+        order_status: 'pending_approval',
+      },
+    ]
+    mockPaper.getSummary.mockResolvedValue({
+      account_id: 'default',
+      execution_mode: 'intraday_snapshot',
+      paused: false,
+      blockers: [],
+      settings_version: 4,
+      complete: true,
+      positions: [],
+      benchmark_available: true,
+      engine: {},
+    })
+    mockRun.decide.mockResolvedValue({
+      approval_id: 11,
+      status: 'approved',
+      order_id: 'paper-9',
+    })
+    renderWorkspace()
+
+    await user.click(screen.getByRole('tab', { name: /风险/ }))
+
+    expect(await screen.findByText(/风险模式：盘中快照/)).toBeInTheDocument()
+    expect(await screen.findByText('Agent 提议')).toBeInTheDocument()
+    expect(screen.getByText(/v4（提议绑定/)).toBeInTheDocument()
+    // The card is built from the approval payload; the workspace no longer
+    // scans a recent-order page to reconstruct order facts.
+    expect(mockPaper.getOrders).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: /批准（仅模拟盘）/ }))
+
+    expect(mockRun.decide).toHaveBeenCalledWith(11, 'approved')
+    expect(
+      await screen.findByRole('link', { name: /查看订单 paper-9/ }),
+    ).toHaveAttribute('href', '/paper?order_id=paper-9')
+  })
+
+  it('test_unlinked_approval_says_order_missing_and_does_not_scan_orders', async () => {
+    const user = userEvent.setup()
+    mockRun.run = {
+      run_id: 'run-1',
+      objective: '研究 sh.600000',
+      status: 'completed',
+      steps: [],
+    }
+    mockRun.approvals = [
+      {
+        id: 12,
+        action: 'paper.order',
+        summary: 'buy 1000 股 sh.600000 限价 10.5000',
+        direction: 'buy',
+        status: 'pending',
+        order_id: null,
+        execution_mode: 'intraday_snapshot',
+        source: null,
+        risk_settings_version: null,
+        valid_until: null,
+        order_status: null,
+      },
+    ]
+    mockPaper.getSummary.mockResolvedValue({
+      account_id: 'default',
+      execution_mode: 'intraday_snapshot',
+      paused: false,
+      blockers: [],
+      settings_version: 4,
+      complete: true,
+      positions: [],
+      benchmark_available: true,
+      engine: {},
+    })
+    renderWorkspace()
+
+    await user.click(screen.getByRole('tab', { name: /风险/ }))
+
+    expect(await screen.findByText(/关联订单不存在\/已清理/)).toBeInTheDocument()
+    expect(mockPaper.getOrders).not.toHaveBeenCalled()
+    // No amount/quantity is reconstructed from the free-text summary.
+    expect(screen.queryByRole('link', { name: /paper-/ })).not.toBeInTheDocument()
+  })
+
+  it('test_mode_form_follows_a_refreshed_account_mode', async () => {
+    const user = userEvent.setup()
+    mockRun.run = {
+      run_id: 'run-1',
+      objective: '研究 sh.600000',
+      status: 'completed',
+      steps: [],
+    }
+    renderWorkspace()
+
+    await user.click(screen.getByRole('tab', { name: /风险/ }))
+    expect(await screen.findByText(/风险模式：日线/)).toBeInTheDocument()
+    expect(
+      screen.getByRole('spinbutton', { name: '止损距离（%）' }),
+    ).toBeInTheDocument()
+
+    mockPaper.getSummary.mockResolvedValue({
+      account_id: 'default',
+      execution_mode: 'intraday_snapshot',
+      paused: false,
+      blockers: [],
+      settings_version: 4,
+      complete: true,
+      positions: [],
+      benchmark_available: true,
+      engine: {},
+    })
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+
+    expect(await screen.findByText(/风险模式：盘中快照/)).toBeInTheDocument()
+    expect(screen.getByRole('spinbutton', { name: '限价（元）' })).toBeInTheDocument()
+    expect(
+      screen.queryByRole('spinbutton', { name: '止损距离（%）' }),
+    ).not.toBeInTheDocument()
+  })
+
   it('当前会话带 last_run_id 时右栏自动 attach', () => {
     mockChat.currentThread = {
       thread_id: 't-1',
@@ -426,4 +621,35 @@ describe('AgentWorkspace', () => {
     renderWorkspace()
     expect(mockRun.attach).toHaveBeenCalledWith('run-99')
   })
+})
+
+it('test_risk_tab_recovers_after_account_mode_read_failure', async () => {
+  const user = userEvent.setup()
+  mockRun.run = {
+    run_id: 'run-1',
+    objective: '研究 sh.600000',
+    status: 'completed',
+    steps: [],
+  }
+  mockPaper.getSummary
+    .mockRejectedValueOnce(new Error('模拟盘摘要 503'))
+    .mockResolvedValue({
+      account_id: 'default',
+      execution_mode: 'daily_open',
+      paused: false,
+      blockers: [],
+      settings_version: 4,
+      complete: true,
+      positions: [],
+      benchmark_available: true,
+      engine: {},
+    })
+  renderWorkspace()
+
+  await user.click(screen.getByRole('tab', { name: /风险/ }))
+  expect(await screen.findByText('无法确认账户执行模式')).toBeInTheDocument()
+  expect(screen.queryByText(/正在读取账户执行模式/)).not.toBeInTheDocument()
+
+  await user.click(screen.getByRole('button', { name: '重试账户模式' }))
+  expect(await screen.findByText(/风险模式：日线/)).toBeInTheDocument()
 })

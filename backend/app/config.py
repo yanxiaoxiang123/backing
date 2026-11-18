@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     PAPER_RISK_LIMITS: RiskLimits = Field(default_factory=RiskLimits)
     PAPER_SOAK_ENABLED: bool = True
     PAPER_SOAK_INTERVAL_S: float = Field(default=60, ge=1)
+    # 盘中撮合轮询目标间隔（秒）
+    PAPER_INTRADAY_INTERVAL_S: float = Field(default=3.0, gt=0)
     DATABASE_URL: str = "sqlite:///./stock_backtest.db"
     DB_POOL_SIZE: int = 10
     DB_MAX_OVERFLOW: int = 10

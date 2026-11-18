@@ -8,6 +8,10 @@ from app.agent_runtime.artifacts import filename_of, read_artifact
 from app.domain.risk import PortfolioRiskRequest
 from app.models.agent_runtime import ArtifactRecord
 from app.services.market_data import digest, naive_utc
+from app.services.paper_intraday_risk import (
+    DAILY_ENGINE_VERSION as DAILY_RISK_ENGINE,
+    ENGINE_VERSION as INTRADAY_RISK_ENGINE,
+)
 from app.services.paper_risk_assessment import assess_paper_risk
 
 
@@ -25,7 +29,14 @@ def validate_order_risk(db, *, run_id: str, risk_artifact_id: int | None,
     if content is None or hashlib.sha256(content.encode()).hexdigest() != artifact.checksum:
         raise ValueError("风险证据文件缺失或校验失败")
     saved = json.loads(content)
-    if (saved.get("engine_version") != "portfolio-risk-v1" or saved.get("run_id") != run_id
+    # Explicit engine dispatch: the daily path only accepts the daily engine.
+    # An intraday artifact is a different risk product, not a substitute.
+    engine = saved.get("engine_version")
+    if engine == INTRADAY_RISK_ENGINE:
+        raise ValueError("盘中风险产物不能用于日线订单，请使用盘中风险入口重新评估")
+    if engine != DAILY_RISK_ENGINE:
+        raise ValueError("风险评估未通过或证据指纹无效")
+    if (saved.get("run_id") != run_id
             or saved.get("proposal", {}).get("rejected", True)
             or digest(saved.get("evidence")) != saved.get("evidence_sha256")):
         raise ValueError("风险评估未通过或证据指纹无效")

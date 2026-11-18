@@ -178,6 +178,7 @@ async def lifespan(app: FastAPI):
     soak = PaperSoakRunner(
         interval_s=float(getattr(settings, "PAPER_SOAK_INTERVAL_S", 60) or 60),
         enabled=bool(getattr(settings, "PAPER_SOAK_ENABLED", True)),
+        intraday_interval_s=float(settings.PAPER_INTRADAY_INTERVAL_S),
     )
     soak.start()
     app.state.paper_soak = soak

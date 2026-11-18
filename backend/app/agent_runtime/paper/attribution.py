@@ -71,6 +71,12 @@ def decompose_returns(
     """
     if len(portfolio_values) < 2 or len(benchmark_values) < 2:
         raise ValueError("缺少权益/基准序列（至少两个观测）")
+    # Explicit compatibility boundary: the legacy attribution JSON contract is
+    # float, so Decimal ledger values are narrowed only here.
+    portfolio_values = [float(value) for value in portfolio_values]
+    benchmark_values = [float(value) for value in benchmark_values]
+    total_cost = float(total_cost)
+    initial_equity = float(initial_equity)
     total_portfolio = portfolio_values[-1] / portfolio_values[0] - 1.0
     total_benchmark = benchmark_values[-1] / benchmark_values[0] - 1.0
     alpha = total_portfolio - total_benchmark

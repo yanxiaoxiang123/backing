@@ -62,6 +62,10 @@ class FetchResult:
     served_at: float = field(default_factory=time.time)
     cache_age_ms: int = 0
     fetched_at: float | None = None
+    #: Epoch when the provider payload was actually received.  Unlike
+    #: ``served_at`` this stays at the original reception time on cache hits, so
+    #: execution evidence can prove a snapshot predates order activation.
+    received_at: float | None = None
     market_at: str | None = None
     stale: bool = False
     cache_source: str = "provider"
@@ -83,6 +87,7 @@ class FetchResult:
             "served_at": self.served_at,
             "cache_age_ms": self.cache_age_ms,
             "fetched_at": self.fetched_at,
+            "received_at": self.received_at,
             "market_at": self.market_at,
             "stale": self.stale,
             "cache_source": self.cache_source,
@@ -320,6 +325,35 @@ class RealtimeService:
         return max(0, int((time.time() - stored_at) * 1000))
 
     @staticmethod
+    def _with_execution_meta(
+        records: list[dict[str, Any]],
+        *,
+        status: str,
+        stale: bool,
+        cache_age_ms: int,
+    ) -> list[dict[str, Any]]:
+        """Attach the envelope's execution metadata to each quote row.
+
+        Execution evidence is evaluated per security, so each row carries its
+        own stale/status/age markers.  Rows without the adapter's raw
+        ``execution`` block (for example mootdx bars) are left untouched.
+        """
+        enriched: list[dict[str, Any]] = []
+        for row in records:
+            if isinstance(row, dict) and "execution" in row:
+                enriched.append(
+                    {
+                        **row,
+                        "execution_status": status,
+                        "execution_stale": stale,
+                        "execution_cache_age_ms": cache_age_ms,
+                    }
+                )
+            else:
+                enriched.append(row)
+        return enriched
+
+    @staticmethod
     def _estimate_result_bytes(result: FetchResult) -> int:
         """Cheap upper bound used to keep process-local caches bounded."""
         try:
@@ -485,13 +519,19 @@ class RealtimeService:
                     self._snapshot_cache.move_to_end(endpoint)
                 return FetchResult(
                     status=result.status,
-                    data=result.data,
+                    data=self._with_execution_meta(
+                        result.data,
+                        status=result.status,
+                        stale=stale,
+                        cache_age_ms=age,
+                    ),
                     provider=result.provider,
                     reason=result.reason,
                     selected_server=result.selected_server,
                     served_at=result.served_at,
                     cache_age_ms=age,
                     fetched_at=result.fetched_at,
+                    received_at=result.received_at,
                     market_at=result.market_at,
                     stale=stale,
                     cache_source="memory",
@@ -520,17 +560,24 @@ class RealtimeService:
         elif isinstance(selected_server, list):
             selected_server = tuple(selected_server)  # type: ignore[assignment]
         age = self._cache_age_ms(float(record.get("stored_at", time.time())))
+        redis_stale = time.time() >= float(record.get("fresh_until", 0))
         result = FetchResult(
             status=result.status,
-            data=result.data,
+            data=self._with_execution_meta(
+                result.data,
+                status=result.status,
+                stale=redis_stale,
+                cache_age_ms=age,
+            ),
             provider=result.provider,
             reason=result.reason,
             selected_server=selected_server,
             served_at=result.served_at,
             cache_age_ms=age,
             fetched_at=result.fetched_at,
+            received_at=result.received_at,
             market_at=result.market_at,
-            stale=time.time() >= float(record.get("fresh_until", 0)),
+            stale=redis_stale,
             cache_source="redis",
         )
         size = self._estimate_result_bytes(result)
@@ -764,13 +811,19 @@ class RealtimeService:
             self._bump_request(endpoint)
             try:
                 records = fetch_quotes(symbols, timeout=settings.MOOTDX_TIMEOUT_S)
+                received_at = time.time()
                 if indices:
                     records = [{**row, "symbol": row["symbol"][2:]} for row in records]
+                status = STATUS_OK if records else STATUS_EMPTY
+                records = self._with_execution_meta(
+                    records, status=status, stale=False, cache_age_ms=0
+                )
                 result = FetchResult(
-                    status=STATUS_OK if records else STATUS_EMPTY,
+                    status=status,
                     data=records,
                     provider="tencent",
-                    fetched_at=time.time(),
+                    fetched_at=received_at,
+                    received_at=received_at,
                     market_at=min(row["market_at"] for row in records) if records else None,
                 )
             except Exception as exc:
@@ -779,9 +832,17 @@ class RealtimeService:
                 stale = self._cache_get_snapshot(key, allow_stale=True)
                 if stale is not None and stale.status == STATUS_OK:
                     return FetchResult(
-                        status=STATUS_OK, data=stale.data, provider="tencent",
+                        status=STATUS_OK,
+                        data=self._with_execution_meta(
+                            stale.data,
+                            status=STATUS_OK,
+                            stale=True,
+                            cache_age_ms=stale.cache_age_ms,
+                        ),
+                        provider="tencent",
                         reason="tencent_unavailable", stale=True,
                         cache_age_ms=stale.cache_age_ms, fetched_at=stale.fetched_at,
+                        received_at=stale.received_at,
                         market_at=stale.market_at, cache_source=stale.cache_source,
                     )
                 return FetchResult(

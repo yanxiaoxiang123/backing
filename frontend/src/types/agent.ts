@@ -1,5 +1,7 @@
 // Agent 运行时前端类型（与 backend/app/agent_api + domain 契约对应）
 
+import type { OrderIntent } from './paper'
+
 export type RunStatus =
   'planned' | 'running' | 'completed' | 'failed' | 'cancelled' | 'superseded'
 
@@ -140,6 +142,36 @@ export interface ApprovalRequest {
   risk_summary?: string | null
   expires_at?: string | null
   status: 'pending' | 'approved' | 'rejected' | 'expired'
+  /** Linked paper order; `null` means the order was never created or was cleaned up. */
+  order_id?: string | null
+  execution_mode?: 'daily_open' | 'intraday_snapshot' | null
+  source?: 'agent' | 'manual' | null
+  /** Risk-settings version bound to the proposal (not the account's current one). */
+  risk_settings_version?: number | null
+  /** Server-authoritative intraday order deadline. */
+  valid_until?: string | null
+  order_status?: string | null
+}
+
+/**
+ * 审批决策的真实服务端结果。`order_id` 是批准后联动创建的订单，可用于跳转
+ * `/paper?order_id=...`；拒绝或失败时通常为空。
+ */
+export interface ApprovalDecisionResult {
+  approval_id?: number | string
+  status?: string
+  order_id?: string | null
+  target_trade_date?: string | null
+  decided_by?: string | null
+  decided_at?: string | null
+}
+
+/** 盘中 Agent 提议可附带的显式模式字段；日线调用不传，保持旧契约。 */
+export interface ProposeRiskOrderOptions {
+  execution_mode?: 'intraday_snapshot'
+  limit_price?: string
+  idempotency_key?: string
+  trigger_note?: string
 }
 
 export interface ArtifactRecord {
@@ -166,3 +198,54 @@ export interface AttributionData {
   cost_drag: number
   benchmark_available: boolean
 }
+
+// ---------------------------------------------------------------------------
+// 盘中 Run 风险（显式判别联合：日线字段保持不变）
+// ---------------------------------------------------------------------------
+
+export interface IntradayRiskTarget {
+  stock_code: string
+  target_weight: string
+  stop_loss_pct?: string | null
+  reason: string
+}
+
+export interface IntradayRiskLimits {
+  max_single_weight?: string
+  max_gross_weight?: string
+  minimum_cash_weight?: string
+  max_position_loss?: string
+  max_portfolio_loss?: string
+  max_participation?: string
+  max_sector_weight?: string | null
+}
+
+/**
+ * 显式盘中风险请求。`execution_mode` 是判别字段：日线请求
+ * （`PortfolioRiskIntent`）没有该字段，服务端据此保持旧默认契约。
+ */
+export interface IntradayRunRiskRequest {
+  execution_mode: 'intraday_snapshot'
+  targets: IntradayRiskTarget[]
+  limits?: IntradayRiskLimits
+  /** 逐证券十进制字符串限价，必须与 targets 一一对应。 */
+  limit_prices: Record<string, string>
+  risk_settings_version: number
+}
+
+export interface IntradayRunRiskView {
+  risk_artifact_id: number
+  engine_version: string
+  account_revision: number
+  risk_settings_version: number
+  rejected: boolean
+  rejection_reasons: string[]
+  orders: OrderIntent[]
+  created_at: string | null
+}
+
+/** 日线（无 `execution_mode`）或显式盘中请求。 */
+export type RunRiskRequest = PortfolioRiskIntent | IntradayRunRiskRequest
+
+/** 日线 `portfolio-risk-v1` 或盘中风险产物。 */
+export type RunRiskAssessment = PortfolioRiskAssessment | IntradayRunRiskView

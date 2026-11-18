@@ -233,3 +233,44 @@ def test_risk_rechecks_do_not_commit_an_earlier_fill_if_the_cycle_fails(ledger, 
     db.rollback()
     assert db.query(PaperFill).count() == 0
     assert db.query(PaperAccount).one().cash == 100000
+
+
+def test_paused_daily_account_blocks_proposal_approval_and_matching(ledger):
+    """Pause is a daily gate too; cancellation stays available."""
+
+    from app.agent_runtime.paper import control
+    from app.agent_runtime.paper.errors import PaperPaused
+
+    db, clock = ledger
+    control.set_trading_state(db, True, actor="user", now=clock[0])
+    with pytest.raises(PaperPaused):
+        propose_verified(db, clock[0])
+
+    control.set_trading_state(db, False, actor="user", now=clock[0])
+    proposed = propose_verified(db, clock[0])
+    control.set_trading_state(db, True, actor="user", now=clock[0])
+    with pytest.raises(PaperPaused):
+        service.decide_approval(db, proposed["approval_id"], "approved")
+    assert db.get(ApprovalRecord, proposed["approval_id"]).status == "pending"
+
+    order = db.query(PaperOrder).one()
+    cancelled = service.cancel_order(
+        db, order.order_id, actor="user", run_id=None, now=clock[0]
+    )
+    assert cancelled.status == "cancelled"
+
+    control.set_trading_state(db, False, actor="user", now=clock[0])
+    fresh = propose_verified(db, clock[0])
+    service.decide_approval(db, fresh["approval_id"], "approved")
+
+    control.set_trading_state(db, True, actor="user", now=clock[0])
+    advance(clock)
+    paused = service.run_matching_cycle(db)
+    assert paused.get("paused") == 1, paused
+    assert db.query(PaperFill).count() == 0
+    assert db.query(PaperOrder).filter_by(order_id=fresh["order_id"]).one().status == "approved"
+
+    control.set_trading_state(db, False, actor="user", now=clock[0])
+    filled = service.run_matching_cycle(db)
+    assert filled["filled"] == 1, filled
+    assert db.query(PaperOrder).filter_by(order_id=fresh["order_id"]).one().status == "filled"

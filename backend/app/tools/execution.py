@@ -1,33 +1,27 @@
 """execution.paper.* 工具：模拟盘（规格 v2 决策 21-22；US-3.1/3.2）。
 
-- propose_order：提议订单（创建订单 + 待审批卡；必须人工审批）
-- cancel_order：撤销未成交订单（pending_approval/approved）
+- propose_order：提议订单（日线默认 / 显式盘中；盘中必须人工审批）
+- cancel_order：只撤销当前 Run 所属的未成交订单
+- risk_settings：只读全账户风险设置版本与逐证券止损假设
 - positions / account / orders：只读账户状态
 
-权限：下单/撤单 approval；查询 read。无审批任何订单不成交（撮合层拒绝
-pending 订单）。所有订单关联 run/approval，可全链路追溯。
+权限：下单/撤单 approval；查询 read。人工确认、批准与风险设置保存绝不注册
+为 Agent 工具。所有订单关联 run/approval，可全链路追溯。
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Literal
-from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func
 
-from app.agent_runtime.paper.rules import validate_order
-from app.agent_runtime.paper.locking import paper_mutation_lock
-from app.services.paper_order_risk import validate_order_risk
-from app.models.agent_runtime import ApprovalRecord
-from app.models.models import Stock
-from app.models.paper_trading import (
-    PaperAccount,
-    PaperOrder,
-    PaperOrderEvent,
-    PaperPosition,
-)
+from app.agent_runtime.paper import service as paper_service
+from app.agent_runtime.paper.contracts import OrderIntent
+from app.agent_runtime.paper.risk_settings import get_risk_settings
+from app.domain.stock_codes import normalize_stock_code
+from app.models.paper_trading import PaperAccount, PaperOrder, PaperPosition
 from app.tools.base import Permission, Tool, ToolContext
 
 PaperSide = Literal["buy", "sell"]
@@ -46,91 +40,74 @@ class ProposeOrderParams(BaseModel):
     side: PaperSide
     quantity: int = Field(..., gt=0)
     risk_artifact_id: int = Field(..., gt=0, description="当前运行下已通过的风险评估产物 ID")
-    limit_price: float | None = Field(default=None, gt=0)
+    limit_price: Decimal | None = Field(default=None, gt=0)
     trigger_note: str | None = Field(default=None, max_length=500)
+    #: Omitted keeps the legacy daily_open interpretation.
+    execution_mode: Literal["daily_open", "intraday_snapshot"] = "daily_open"
+    #: Intraday proposals need a Run-scoped idempotency key in the tool params.
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 def _propose_order(params: ProposeOrderParams, context: ToolContext) -> dict:
     if context.db is None:
         raise ValueError("缺少数据库会话")
-    with paper_mutation_lock(context.db):
-        return _propose_order_locked(params, context)
+    stock_code = normalize_stock_code(params.stock_code, db=context.db)
 
+    if params.execution_mode == "daily_open":
+        return paper_service.propose_daily_order(
+            context.db,
+            run_id=context.run_id,
+            stock_code=stock_code,
+            side=params.side,
+            quantity=params.quantity,
+            risk_artifact_id=params.risk_artifact_id,
+            limit_price=params.limit_price,
+            trigger_note=params.trigger_note,
+            actor=context.actor,
+            vendor=context.vendor,
+        )
 
-def _propose_order_locked(params: ProposeOrderParams, context: ToolContext) -> dict:
     if context.run_id is None:
         raise ValueError("缺少 run 上下文（模拟盘订单必须关联 run）")
-    err = validate_order(params.side, params.quantity)
-    if err:
-        raise ValueError(err)
-    stock = (
-        context.db.query(Stock)
-        .filter(Stock.code == params.stock_code)
+    if params.limit_price is None:
+        raise ValueError("盘中委托必须提供 limit_price")
+    if not params.idempotency_key:
+        raise ValueError("盘中委托必须提供 idempotency_key")
+    intent = OrderIntent(
+        stock_code, params.side, params.quantity, params.limit_price
+    )
+    view = paper_service.propose_agent_order(
+        context.db,
+        intent,
+        run_id=context.run_id,
+        risk_artifact_id=params.risk_artifact_id,
+        idempotency_key=params.idempotency_key,
+        actor=context.actor or "agent_runtime",
+        # The service re-reads this clock *after* loading facts so a slow
+        # provider cannot make its own evidence look like the future.
+        clock=_now,
+    )
+    order = (
+        context.db.query(PaperOrder)
+        .filter(PaperOrder.order_id == view.order_id)
         .one_or_none()
     )
-    if stock is None:
-        raise ValueError(f"未找到股票 {params.stock_code}")
-    proof = validate_order_risk(
-        context.db, run_id=context.run_id, risk_artifact_id=params.risk_artifact_id,
-        stock_code=params.stock_code, side=params.side, quantity=params.quantity,
-        limit_price=params.limit_price, at=_now(), stage="propose",
-    )
-
-    order_id = f"po-{uuid4().hex[:12]}"
-    order = PaperOrder(
-        order_id=order_id,
-        run_id=context.run_id,
-        stock_code=params.stock_code,
-        side=params.side,
-        quantity=params.quantity,
-        risk_artifact_id=params.risk_artifact_id,
-        limit_price=params.limit_price,
-        status="pending_approval",
-        trigger_note=params.trigger_note,
-    )
-    context.db.add(order)
-    context.db.flush()
-    approval = ApprovalRecord(
-        run_id=context.run_id,
-        action="paper.order",
-        summary=f"{params.side} {params.quantity} 股 {params.stock_code}",
-        direction=params.side,
-        target_position_pct=proof["assessment"]["projected_weights"].get(params.stock_code, 0),
-        risk_summary="风险复核通过；获批后在下一交易日日线核验完成时，以开盘价模拟记账，成交前再次复核",
-        status="pending",
-    )
-    context.db.add(approval)
-    context.db.flush()
-    order.approval_id = approval.id
-    context.db.add(
-        PaperOrderEvent(
-            order_id=order_id,
-            seq=1,
-            event_type="proposed",
-            detail_json={
-                "side": params.side,
-                "quantity": params.quantity,
-                "limit_price": params.limit_price,
-                "stock_code": params.stock_code,
-                "risk_check": proof,
-                "proposed_by": context.actor or "internal",
-            },
-        )
-    )
-    context.db.commit()
     return {
-        "source_id": f"paper-order:{order_id}",
+        "source_id": f"paper-order:{view.order_id}",
         "as_of": _now(),
         "vendor": context.vendor,
-        "order_id": order_id,
-        "approval_id": approval.id,
-        "status": "pending_approval",
-        "stock_code": params.stock_code,
-        "side": params.side,
-        "quantity": params.quantity,
-        "limit_price": params.limit_price,
+        "order_id": view.order_id,
+        "approval_id": order.approval_id if order is not None else None,
+        "status": view.status,
+        "stock_code": view.stock_code,
+        "side": view.side,
+        "quantity": view.quantity,
+        "limit_price": (
+            format(view.limit_price, "f") if view.limit_price is not None else None
+        ),
+        "execution_mode": view.execution_mode,
         "risk_artifact_id": params.risk_artifact_id,
-        "note": "订单已入模拟盘，等待人工审批；审批后下一交易日开盘价撮合",
+        "note": "盘中快照限价单已提交待审批；批准后才授权、冻结并报单",
     }
 
 
@@ -143,45 +120,43 @@ class CancelOrderParams(BaseModel):
 def _cancel_order(params: CancelOrderParams, context: ToolContext) -> dict:
     if context.db is None:
         raise ValueError("缺少数据库会话")
-    with paper_mutation_lock(context.db):
-        return _cancel_order_locked(params, context)
-
-
-def _cancel_order_locked(params: CancelOrderParams, context: ToolContext) -> dict:
-    order = (
-        context.db.query(PaperOrder)
-        .filter(PaperOrder.order_id == params.order_id)
-        .one_or_none()
+    if context.run_id is None:
+        raise ValueError("缺少 run 上下文（Agent 只能撤销当前 Run 的订单）")
+    view = paper_service.cancel_order(
+        context.db,
+        params.order_id,
+        actor=context.actor or "agent_runtime",
+        run_id=context.run_id,
+        now=_now(),
     )
-    if order is None:
-        raise ValueError(f"未找到订单 {params.order_id}")
-    if order.status not in ("pending_approval", "approved"):
-        raise ValueError(f"订单状态 {order.status} 不可撤销")
-    order.status = "cancelled"
-    seq = (
-        context.db.query(func.max(PaperOrderEvent.seq))
-        .filter(PaperOrderEvent.order_id == order.order_id)
-        .scalar()
-        or 0
-    ) + 1
-    context.db.add(
-        PaperOrderEvent(
-            order_id=order.order_id, seq=seq, event_type="cancelled"
-        )
-    )
-    context.db.commit()
     return {
-        "source_id": f"paper-order:{order.order_id}",
+        "source_id": f"paper-order:{view.order_id}",
         "as_of": _now(),
         "vendor": context.vendor,
-        "order_id": order.order_id,
-        "status": "cancelled",
+        "order_id": view.order_id,
+        "status": view.status,
         "note": "订单已撤销",
     }
 
 
 class NoParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+def _risk_settings(params: NoParams, context: ToolContext) -> dict:
+    if context.db is None:
+        raise ValueError("缺少数据库会话")
+    snapshot = get_risk_settings(context.db)
+    return {
+        "source_id": "paper:risk-settings",
+        "as_of": _now(),
+        "vendor": context.vendor,
+        "version": int(snapshot.version),
+        "stops": {
+            code: format(value, "f")
+            for code, value in sorted(snapshot.stops.items())
+        },
+    }
 
 
 def _positions(params: NoParams, context: ToolContext) -> dict:
@@ -200,7 +175,8 @@ def _positions(params: NoParams, context: ToolContext) -> dict:
             {
                 "stock_code": row.stock_code,
                 "quantity": row.quantity,
-                "avg_cost": row.avg_cost,
+                # Legacy tool JSON contract: float at the explicit exit.
+                "avg_cost": float(row.avg_cost),
             }
             for row in rows
         ],
@@ -218,8 +194,8 @@ def _account(params: NoParams, context: ToolContext) -> dict:
         "as_of": _now(),
         "vendor": context.vendor,
         "account_id": row.account_id,
-        "cash": row.cash,
-        "initial_cash": row.initial_cash,
+        "cash": float(row.cash),
+        "initial_cash": float(row.initial_cash),
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
 
@@ -249,8 +225,10 @@ def _orders(params: OrdersParams, context: ToolContext) -> dict:
                 "stock_code": row.stock_code,
                 "side": row.side,
                 "quantity": row.quantity,
-                "limit_price": row.limit_price,
+                "limit_price": float(row.limit_price) if row.limit_price is not None else None,
                 "status": row.status,
+                "execution_mode": row.execution_mode,
+                "source": row.source,
                 "target_trade_date": row.target_trade_date,
                 "created_at": row.created_at.isoformat() if row.created_at else None,
             }
@@ -263,20 +241,29 @@ EXECUTION_TOOLS = [
     Tool(
         name="execution.paper.propose_order",
         domain="execution.paper",
-        version="1.0.0",
+        version="1.1.0",
         permission=Permission.APPROVAL,
-        description="提议模拟盘订单（创建订单与待审批卡；必须人工审批）",
+        description="提议模拟盘订单（日线默认或显式盘中；必须人工审批）",
         input_schema=ProposeOrderParams,
         handler=_propose_order,
     ),
     Tool(
         name="execution.paper.cancel_order",
         domain="execution.paper",
-        version="1.0.0",
+        version="1.1.0",
         permission=Permission.APPROVAL,
-        description="撤销未成交的模拟盘订单（pending_approval/approved）",
+        description="撤销当前 Run 所属的未成交模拟盘订单",
         input_schema=CancelOrderParams,
         handler=_cancel_order,
+    ),
+    Tool(
+        name="execution.paper.risk_settings",
+        domain="execution.paper",
+        version="1.0.0",
+        permission=Permission.READ,
+        description="查询全账户风险设置版本与逐证券止损假设（只读）",
+        input_schema=NoParams,
+        handler=_risk_settings,
     ),
     Tool(
         name="execution.paper.positions",

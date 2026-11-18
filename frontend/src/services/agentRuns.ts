@@ -1,11 +1,18 @@
+import type { QueryClient } from '@tanstack/react-query'
 import api from './api'
+import { invalidatePaperState } from './paper'
+import { agentKeys } from './queryKeys'
 import type {
   AgentRunEvent,
+  ApprovalDecisionResult,
   ApprovalRequest,
   ArtifactRecord,
   AttributionData,
   BacktestPanelData,
   Claim,
+  IntradayRunRiskRequest,
+  IntradayRunRiskView,
+  ProposeRiskOrderOptions,
   RiskPanelData,
   RunDetail,
   RunRecord,
@@ -15,11 +22,27 @@ import type {
 
 export type StreamState = 'idle' | 'connecting' | 'active' | 'closed' | 'error'
 
+/**
+ * 日线 Run 风险：保持旧契约，请求体原样提交，不附加盘中字段。
+ * 服务端未收到 `execution_mode` 时按 `daily_open` 解释。
+ */
 export async function assessRunRisk(
   runId: string,
   request: PortfolioRiskIntent,
 ): Promise<PortfolioRiskAssessment> {
   const response = await api.post<PortfolioRiskAssessment>(
+    `/agent-runs/${runId}/risk`,
+    request,
+  )
+  return response.data
+}
+
+/** 显式盘中风险：`execution_mode='intraday_snapshot'` 与十进制限价随请求发送。 */
+export async function assessIntradayRunRisk(
+  runId: string,
+  request: IntradayRunRiskRequest,
+): Promise<IntradayRunRiskView> {
+  const response = await api.post<IntradayRunRiskView>(
     `/agent-runs/${runId}/risk`,
     request,
   )
@@ -34,8 +57,12 @@ export async function proposeRiskOrder(
     quantity: number
     risk_artifact_id: number
   },
+  options?: ProposeRiskOrderOptions,
 ): Promise<{ order_id: string; approval_id: number; status: string }> {
-  const response = await api.post(`/agent-runs/${runId}/paper-orders`, order)
+  // Daily proposals send exactly the legacy body.  Intraday fields are only
+  // added when the caller explicitly opts in, so the old contract is intact.
+  const body = options ? { ...order, ...options } : order
+  const response = await api.post(`/agent-runs/${runId}/paper-orders`, body)
   return response.data
 }
 
@@ -253,13 +280,28 @@ export async function listApprovals(runId: string): Promise<ApprovalRequest[]> {
   return resp.data.approvals
 }
 
+/**
+ * 审批决策。传入 QueryClient 时，成功后同时失效该 Run 的审批缓存与模拟盘
+ * 读模型（账户、订单、风险设置等），保证工作台与模拟盘看到同一份事实。
+ */
 export async function decideApproval(
   runId: string,
   approvalId: number | string,
   decision: 'approved' | 'rejected',
-): Promise<void> {
-  await api.post(`/agent-runs/${runId}/approvals/${approvalId}/decide`, {
-    decision,
-    decided_by: 'workspace',
-  })
+  queryClient?: QueryClient,
+): Promise<ApprovalDecisionResult> {
+  const response = await api.post<ApprovalDecisionResult>(
+    `/agent-runs/${runId}/approvals/${approvalId}/decide`,
+    {
+      decision,
+      decided_by: 'workspace',
+    },
+  )
+  if (queryClient) {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: agentKeys.approvals(runId) }),
+      invalidatePaperState(queryClient),
+    ])
+  }
+  return response.data
 }

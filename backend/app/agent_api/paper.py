@@ -10,36 +10,238 @@
 """
 
 import logging
-from datetime import datetime
+from datetime import date, datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
+from app.agent_runtime.paper import control as paper_control
+from app.agent_runtime.paper import queries as paper_queries
 from app.agent_runtime.paper import service as paper_service
+from app.agent_runtime.paper.contracts import ExecutionFacts
+from app.agent_runtime.paper.errors import (
+    PaperEvidenceUnavailable,
+    PaperOrderNotFound,
+    PaperOrderNotExecutable,
+)
+from app.agent_runtime.paper.risk_settings import (
+    get_risk_settings,
+    save_risk_setting,
+)
 from app.auth import get_current_api_key, get_authenticated_actor
 from app.config import get_db
-from app.models.agent_runtime import ApprovalRecord
-from app.models.paper_trading import PaperCashEvent, PaperOrder, PaperOrderEvent
-from app.models.agent_runtime import AgentRun
+from app.domain.paper import (
+    ConfirmOrderRequest,
+    ExecutionMode,
+    IntradayRunRiskRequest,
+    OrderIntentRequest,
+    OrderSource,
+    PaperRecordFilters,
+    RiskSettingsView,
+    SaveRiskSettingRequest,
+)
 from app.domain.risk import PortfolioRiskRequest
-from app.tools.execution import ProposeOrderParams, _propose_order
+from app.models.agent_runtime import AgentRun, ApprovalRecord
+from app.models.paper_trading import (
+    PaperCashEvent,
+    PaperOrder,
+    PaperOrderEvent,
+    PaperPosition,
+    PaperRiskCheck,
+)
 from app.tools.base import ToolContext
+from app.tools.execution import ProposeOrderParams, _propose_order
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+#: Evidence failures are retryable state, not authorization conflicts.
+_QUOTE_ERROR_CODES = {
+    "quote_missing": "quote_unavailable",
+    "quote_not_fresh": "quote_stale",
+    "quote_stock_mismatch": "quote_unavailable",
+    "quote_outside_trading_session": "quote_unavailable",
+    "quote_market_date_mismatch": "quote_unavailable",
+    "quote_market_time_invalid": "quote_unavailable",
+    "quote_age_out_of_bounds": "quote_stale",
+    "execution_facts_stale": "quote_stale",
+    "evidence_time_missing": "quote_stale",
+    "evidence_time_invalid": "quote_stale",
+}
+_RULES_ERROR_CODES = {
+    "rules_missing": "rules_unavailable",
+    "rules_unverified": "rules_unavailable",
+    "rules_stock_mismatch": "rules_unavailable",
+    "rules_trade_date_mismatch": "calendar_unknown",
+    "participation_evidence_missing": "rules_unavailable",
+}
+
+
+def _now_utc() -> datetime:
+    """Settable clock for deterministic API tests; always aware UTC."""
+
+    return datetime.now(timezone.utc)
 
 
 def _iso(value: Any) -> Any:
     return value.isoformat() if isinstance(value, datetime) else value
 
 
+def _risk_settings_payload(snapshot: Any) -> dict[str, Any]:
+    return {
+        "version": int(snapshot.version),
+        "stops": {
+            code: format(value, "f")
+            for code, value in sorted(snapshot.stops.items())
+        },
+    }
+
+
+def _record_filters(
+    *,
+    source: OrderSource | None,
+    mode: ExecutionMode | None,
+    status: str | None,
+    date_from: date | None,
+    date_to: date | None,
+    order_id: str | None,
+) -> PaperRecordFilters:
+    try:
+        return PaperRecordFilters(
+            source=source,
+            mode=mode,
+            status=status,
+            date_from=date_from,
+            date_to=date_to,
+            order_id=order_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _record_page(
+    db: Session,
+    kind: str,
+    *,
+    filters: PaperRecordFilters,
+    cursor: str | None,
+    limit: int | None,
+    resource_key: str,
+) -> dict[str, Any]:
+    try:
+        page = paper_queries.list_paper_records(
+            db,
+            kind,  # type: ignore[arg-type]
+            filters=filters,
+            cursor=cursor,
+            limit=limit if limit is not None else filters.limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    payload = page.model_dump(mode="json")
+    body: dict[str, Any] = {
+        resource_key: payload[resource_key],
+        "next_cursor": payload["next_cursor"],
+    }
+    if kind == "fills":
+        body["meta"] = {
+            "matching_model": paper_queries.MATCHING_MODEL,
+            "tax_disclosure": paper_queries.TAX_DISCLOSURE,
+        }
+    return body
+
+
+def _translate_order_error(exc: PaperOrderNotExecutable) -> Exception:
+    """Map internal state/evidence reasons onto the stable API contract."""
+
+    if isinstance(exc, PaperOrderNotFound):
+        return exc
+    text = str(exc.detail)
+    head, _, tail = text.partition(":")
+    reason = (
+        tail.split(":", 1)[0]
+        if head in {"risk_blocked", "preview_rejected"} and tail
+        else head
+    )
+    if reason in _QUOTE_ERROR_CODES:
+        return PaperEvidenceUnavailable(
+            text, error_code=_QUOTE_ERROR_CODES[reason]
+        )
+    if reason in _RULES_ERROR_CODES:
+        return PaperEvidenceUnavailable(
+            text, error_code=_RULES_ERROR_CODES[reason]
+        )
+    if head in {"order_state", "approval_state"}:
+        return PaperOrderNotExecutable(text, error_code="order_state_conflict")
+    # Stable, specific 409 codes for state/evidence conflicts that used to
+    # degrade to the generic ``paper_order_not_executable``.
+    if head in {
+        "open_order_conflict",
+        "approval_already_used",
+        "stale_account_facts",
+    }:
+        return PaperOrderNotExecutable(text, error_code=head)
+    if head in {"preview_expired", "preview_used"}:
+        return PaperOrderNotExecutable(text, error_code="preview_expired")
+    if head in {
+        "preview_stale",
+        "preview_actor_mismatch",
+        "preview_intent_mismatch",
+    }:
+        return PaperOrderNotExecutable(text, error_code="preview_stale")
+    if head in {"risk_blocked", "preview_rejected"}:
+        return PaperOrderNotExecutable(text, error_code=(reason or head)[:64])
+    return exc
+
+
 class DecideRequest(BaseModel):
     decision: Literal["approved", "rejected"]
     # 兼容旧客户端字段；服务端始终使用认证主体，绝不信任客户端声明。
     decided_by: str | None = None
+
+
+class ExecutionModeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    execution_mode: Literal["daily_open", "intraday_snapshot"]
+    #: First intraday enablement only: acknowledge that company actions with a
+    #: record date before the new ledger start will not be credited.
+    acknowledge_historical_company_actions: bool = False
+
+
+class TradingStateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    paused: bool
+
+
+def _control_facts(
+    db: Session, *, now: datetime, clock: Any | None = None
+) -> ExecutionFacts:
+    """Evidence for mode checks; collect codes first, network stays outside."""
+
+    codes = {
+        position.stock_code
+        for position in db.query(PaperPosition).all()
+        if int(position.quantity or 0) > 0 or int(position.pending_quantity or 0) > 0
+    }
+    codes |= {
+        order.stock_code
+        for order in db.query(PaperOrder)
+        .filter(
+            PaperOrder.status.in_(("pending_approval", "approved", "open")),
+        )
+        .all()
+    }
+    if codes:
+        return paper_service.execution_facts(db, codes, now=now, clock=clock)
+    from app.agent_runtime.paper.ledger import read_account_facts
+
+    account = read_account_facts(db, now=now)
+    return ExecutionFacts(account_revision=account.revision, observed_at=now)
 
 
 @router.post("/agent-runs/{run_id}/paper-orders", status_code=201)
@@ -56,17 +258,45 @@ def propose_run_order(
         return _propose_order(body, ToolContext(db=db, run_id=run_id, actor=actor,
                                                 granted_permissions={"read", "approval"}))
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # Intraday proposals are new API surface: a malformed request is a
+        # request-validation failure (422).  The legacy daily path keeps its
+        # historical 400 semantics unchanged.
+        status_code = (
+            422 if body.execution_mode == "intraday_snapshot" else 400
+        )
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+    except PaperOrderNotExecutable as exc:
+        raise _translate_order_error(exc) from None
 
 
 @router.post("/agent-runs/{run_id}/risk")
 def assess_run_risk(
-    run_id: str, body: PortfolioRiskRequest,
-    db: Session = Depends(get_db), _: str = Depends(get_current_api_key),
-) -> dict[str, Any]:
-    """Evaluate explicit targets against current ledger facts; persist evidence."""
+    run_id: str,
+    body: PortfolioRiskRequest | IntradayRunRiskRequest,
+    db: Session = Depends(get_db),
+    _: str = Depends(get_authenticated_actor),
+) -> Any:
+    """Daily request stays the default; explicit intraday uses the new engine."""
     if db.query(AgentRun.id).filter_by(run_id=run_id).first() is None:
         raise HTTPException(status_code=404, detail="Risk assessment run not found")
+
+    if isinstance(body, IntradayRunRiskRequest):
+        from app.services.paper_intraday_risk import assess_intraday_run_risk
+
+        now = _now_utc()
+        facts = paper_service.execution_facts(
+            db,
+            {target.stock_code for target in body.targets},
+            now=now,
+            clock=_now_utc,
+        )
+        # Judge the assessment with the post-load time: the provider may have
+        # been slow and ``facts.observed_at`` is stamped after it returns.
+        view = assess_intraday_run_risk(
+            db, run_id, body, facts=facts, now=_now_utc()
+        )
+        return view.model_dump(mode="json")
+
     from app.services.paper_risk_assessment import assess_paper_risk, save_risk_request
 
     try:
@@ -98,10 +328,89 @@ def decide_approval(
             raise HTTPException(status_code=404, detail="审批不存在")
     try:
         return paper_service.decide_approval(
-            db, approval_id, body.decision, decided_by=principal
+            db,
+            approval_id,
+            body.decision,
+            decided_by=principal,
+            clock=_now_utc,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except PaperOrderNotExecutable as exc:
+        raise _translate_order_error(exc) from None
+
+
+def _stored_iso(value: datetime | None) -> str | None:
+    """Render a naive DB timestamp (UTC) explicitly instead of dropping tz."""
+
+    if value is None:
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.isoformat()
+
+
+def _approval_order_fields(
+    db: Session, approval: ApprovalRecord
+) -> dict[str, Any]:
+    """Order facts for one approval card, bound to what the order authorized.
+
+    ``risk_settings_version`` comes from the order's activation-stage risk
+    check (the evidence that authorized/froze it), falling back to the
+    proposal-stage check for a still-pending card.  It is never the account's
+    current version, which may have moved since.
+    """
+
+    order = (
+        db.query(PaperOrder)
+        .filter(PaperOrder.approval_id == approval.id)
+        .order_by(PaperOrder.id.asc())
+        .first()
+    )
+    if order is None:
+        return {
+            "order_id": None,
+            "execution_mode": None,
+            "source": None,
+            "risk_settings_version": None,
+            "valid_until": None,
+            "order_status": None,
+        }
+    version = _bound_settings_version(db, order.order_id)
+    return {
+        "order_id": order.order_id,
+        "execution_mode": order.execution_mode,
+        "source": order.source,
+        "risk_settings_version": version,
+        "valid_until": _stored_iso(
+            order.expires_at
+            if order.expires_at is not None
+            else approval.expires_at
+        ),
+        "order_status": order.status,
+    }
+
+
+def _bound_settings_version(db: Session, order_id: str) -> int | None:
+    activation = (
+        db.query(PaperRiskCheck.settings_version)
+        .filter(
+            PaperRiskCheck.order_id == order_id,
+            PaperRiskCheck.stage == "approve",
+        )
+        .order_by(PaperRiskCheck.id.desc())
+        .first()
+    )
+    bound = activation[0] if activation is not None else None
+    if bound is None:
+        latest = (
+            db.query(PaperRiskCheck.settings_version)
+            .filter(PaperRiskCheck.order_id == order_id)
+            .order_by(PaperRiskCheck.id.desc())
+            .first()
+        )
+        bound = latest[0] if latest is not None else None
+    return int(bound) if bound is not None else None
 
 
 @router.get("/agent-runs/{run_id}/approvals")
@@ -131,10 +440,110 @@ def list_run_approvals(
                 "decided_by": row.decided_by,
                 "decided_at": _iso(row.decided_at),
                 "created_at": _iso(row.created_at),
+                # Additive, order-bound fields for the workspace card.
+                **_approval_order_fields(db, row),
             }
             for row in rows
         ]
     }
+
+
+@router.get("/paper/risk-settings", response_model=RiskSettingsView)
+def get_paper_risk_settings(
+    db: Session = Depends(get_db),
+    _: str = Depends(get_current_api_key),
+) -> dict[str, Any]:
+    paper_service.ensure_account(db, commit=False)
+    return _risk_settings_payload(get_risk_settings(db))
+
+
+@router.post(
+    "/paper/risk-settings", status_code=201, response_model=RiskSettingsView
+)
+def save_paper_risk_setting(
+    body: SaveRiskSettingRequest,
+    db: Session = Depends(get_db),
+    actor: str = Depends(get_authenticated_actor),
+) -> dict[str, Any]:
+    """Explicit human save; identity is server-side and CAS-protected."""
+
+    # A pristine DB has no account row (reads no longer commit one), so the
+    # first write must materialize the default account itself.
+    paper_service.ensure_account(db)
+    snapshot = save_risk_setting(
+        db,
+        body.stock_code,
+        body.stop_loss_pct,
+        expected_version=body.expected_version,
+        actor=actor,
+        now=_now_utc(),
+    )
+    return _risk_settings_payload(snapshot)
+
+
+@router.post("/paper/orders/preview")
+def preview_paper_order(
+    body: OrderIntentRequest,
+    db: Session = Depends(get_db),
+    actor: str = Depends(get_authenticated_actor),
+) -> dict[str, Any]:
+    """Read-only pre-check; never creates an order, authorization or freeze."""
+
+    try:
+        view = paper_service.preview_manual_order(
+            db, body.to_intent(), actor=actor, clock=_now_utc
+        )
+    except PaperOrderNotExecutable as exc:
+        raise _translate_order_error(exc) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return view.model_dump(mode="json")
+
+
+@router.post("/paper/orders", status_code=201)
+def confirm_paper_order(
+    body: ConfirmOrderRequest,
+    idempotency_key: str = Header(
+        ..., alias="Idempotency-Key", min_length=1
+    ),
+    db: Session = Depends(get_db),
+    actor: str = Depends(get_authenticated_actor),
+) -> dict[str, Any]:
+    """Explicit human authorization of a fresh preview."""
+
+    try:
+        view = paper_service.confirm_manual_order(
+            db,
+            body.intent.to_intent(),
+            preview_id=body.preview_id,
+            idempotency_key=idempotency_key,
+            actor=actor,
+            clock=_now_utc,
+        )
+    except PaperOrderNotExecutable as exc:
+        raise _translate_order_error(exc) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return view.model_dump(mode="json")
+
+
+@router.post("/paper/orders/{order_id}/cancel")
+def cancel_paper_order(
+    order_id: str,
+    db: Session = Depends(get_db),
+    actor: str = Depends(get_authenticated_actor),
+) -> dict[str, Any]:
+    """A user may cancel any cancellable order of the single account."""
+
+    try:
+        view = paper_service.cancel_order(
+            db, order_id, actor=actor, run_id=None, now=_now_utc()
+        )
+    except PaperOrderNotExecutable as exc:
+        raise _translate_order_error(exc) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return view.model_dump(mode="json")
 
 
 @router.post("/paper/match")
@@ -146,6 +555,153 @@ def trigger_matching_cycle(
     return paper_service.run_matching_cycle(db)
 
 
+@router.get("/paper/summary")
+def get_paper_summary(
+    db: Session = Depends(get_db),
+    _: str = Depends(get_current_api_key),
+) -> dict[str, Any]:
+    """Complete account, valuation integrity and engine state."""
+
+    paper_service.ensure_account(db, commit=False)
+    view = paper_queries.get_paper_summary(db, now=_now_utc())
+    return view.model_dump(mode="json")
+
+
+@router.get("/paper/positions")
+def get_paper_positions(
+    db: Session = Depends(get_db),
+    _: str = Depends(get_current_api_key),
+) -> dict[str, Any]:
+    paper_service.ensure_account(db, commit=False)
+    views = paper_queries.get_paper_positions(db, now=_now_utc())
+    return {"positions": [view.model_dump(mode="json") for view in views]}
+
+
+@router.get("/paper/fills")
+def get_paper_fills(
+    source: OrderSource | None = None,
+    mode: ExecutionMode | None = None,
+    status: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    order_id: str | None = None,
+    cursor: str | None = None,
+    limit: int | None = Query(default=None, ge=1, le=100),
+    db: Session = Depends(get_db),
+    _: str = Depends(get_current_api_key),
+) -> dict[str, Any]:
+    filters = _record_filters(
+        source=source,
+        mode=mode,
+        status=status,
+        date_from=date_from,
+        date_to=date_to,
+        order_id=order_id,
+    )
+    return _record_page(
+        db,
+        "fills",
+        filters=filters,
+        cursor=cursor,
+        limit=limit,
+        resource_key="fills",
+    )
+
+
+@router.get("/paper/cash-events")
+def get_paper_cash_events(
+    source: OrderSource | None = None,
+    mode: ExecutionMode | None = None,
+    status: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    order_id: str | None = None,
+    cursor: str | None = None,
+    limit: int | None = Query(default=None, ge=1, le=100),
+    db: Session = Depends(get_db),
+    _: str = Depends(get_current_api_key),
+) -> dict[str, Any]:
+    filters = _record_filters(
+        source=source,
+        mode=mode,
+        status=status,
+        date_from=date_from,
+        date_to=date_to,
+        order_id=order_id,
+    )
+    return _record_page(
+        db,
+        "cash-events",
+        filters=filters,
+        cursor=cursor,
+        limit=limit,
+        resource_key="cash_events",
+    )
+
+
+@router.get("/paper/equity")
+def get_paper_equity(
+    source: OrderSource | None = None,
+    mode: ExecutionMode | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    cursor: str | None = None,
+    limit: int | None = Query(default=None, ge=1, le=100),
+    db: Session = Depends(get_db),
+    _: str = Depends(get_current_api_key),
+) -> dict[str, Any]:
+    # ``source``/``mode`` are accepted so they can be rejected explicitly
+    # (``invalid_filter``) instead of being silently ignored.
+    filters = _record_filters(
+        source=source,
+        mode=mode,
+        status=None,
+        date_from=date_from,
+        date_to=date_to,
+        order_id=None,
+    )
+    return _record_page(
+        db,
+        "equity",
+        filters=filters,
+        cursor=cursor,
+        limit=limit,
+        resource_key="points",
+    )
+
+
+@router.get("/paper/corporate-actions")
+def get_paper_corporate_actions(
+    source: OrderSource | None = None,
+    mode: ExecutionMode | None = None,
+    status: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    cursor: str | None = None,
+    limit: int | None = Query(default=None, ge=1, le=100),
+    db: Session = Depends(get_db),
+    _: str = Depends(get_current_api_key),
+) -> dict[str, Any]:
+    """Read-only company-action labels; never a manual accounting endpoint."""
+
+    filters = _record_filters(
+        source=source,
+        mode=mode,
+        status=status,
+        date_from=date_from,
+        date_to=date_to,
+        order_id=None,
+    )
+    return _record_page(
+        db,
+        "corporate-actions",
+        filters=filters,
+        cursor=cursor,
+        limit=limit,
+        resource_key="corporate_actions",
+    )
+
+
 @router.get("/paper/account")
 def get_paper_account(
     db: Session = Depends(get_db),
@@ -154,13 +710,92 @@ def get_paper_account(
     return paper_service.account_state(db)
 
 
-@router.get("/paper/orders")
-def get_paper_orders(
-    status: str | None = None,
+@router.post("/paper/account/mode")
+def switch_paper_account_mode(
+    body: ExecutionModeRequest,
+    db: Session = Depends(get_db),
+    actor: str = Depends(get_authenticated_actor),
+) -> dict[str, Any]:
+    """Switch modes only when no order is pending/approved/open."""
+
+    paper_service.ensure_account(db)
+    now = _now_utc()
+    facts = _control_facts(db, now=now, clock=_now_utc)
+    # The provider/corporate-action load above may have been slow; judge the
+    # switch with the time after it returned.
+    view = paper_control.set_execution_mode(
+        db,
+        body.execution_mode,
+        actor=actor,
+        facts=facts,
+        now=_now_utc(),
+        acknowledge_historical_company_actions=(
+            body.acknowledge_historical_company_actions
+        ),
+    )
+    return view.model_dump(mode="json")
+
+
+@router.post("/paper/account/trading-state")
+def set_paper_trading_state(
+    body: TradingStateRequest,
+    db: Session = Depends(get_db),
+    actor: str = Depends(get_authenticated_actor),
+) -> dict[str, Any]:
+    """Pause/resume new orders, approvals and fills; cancel/expiry stay open."""
+
+    paper_service.ensure_account(db)
+    view = paper_control.set_trading_state(
+        db, body.paused, actor=actor, now=_now_utc()
+    )
+    return view.model_dump(mode="json")
+
+
+@router.get("/paper/engine/health")
+def get_paper_engine_health(
     db: Session = Depends(get_db),
     _: str = Depends(get_current_api_key),
 ) -> dict[str, Any]:
-    return {"orders": paper_service.list_orders(db, status=status)}
+    paper_service.ensure_account(db, commit=False)
+    return paper_control.read_engine_health(db).model_dump(mode="json")
+
+
+@router.get("/paper/orders")
+def get_paper_orders(
+    status: str | None = None,
+    source: OrderSource | None = None,
+    mode: ExecutionMode | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    order_id: str | None = None,
+    cursor: str | None = None,
+    limit: int | None = Query(default=None, ge=1, le=100),
+    db: Session = Depends(get_db),
+    _: str = Depends(get_current_api_key),
+) -> dict[str, Any]:
+    """Legacy callers keep the numeric historical shape; new filters page."""
+
+    if all(
+        value is None
+        for value in (source, mode, date_from, date_to, order_id, cursor, limit)
+    ):
+        return {"orders": paper_service.list_orders(db, status=status)}
+    filters = _record_filters(
+        source=source,
+        mode=mode,
+        status=status,
+        date_from=date_from,
+        date_to=date_to,
+        order_id=order_id,
+    )
+    return _record_page(
+        db,
+        "orders",
+        filters=filters,
+        cursor=cursor,
+        limit=limit,
+        resource_key="orders",
+    )
 
 
 @router.get("/paper/events")
@@ -190,7 +825,7 @@ def get_paper_events(
             {
                 "seq": e.seq,
                 "event_type": e.event_type,
-                "amount": e.amount,
+                "amount": float(e.amount),
                 "order_id": e.order_id,
                 "created_at": _iso(e.created_at),
             }

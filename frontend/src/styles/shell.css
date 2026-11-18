@@ -114,7 +114,12 @@
   isolation: isolate;
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
   gap: 2px;
+  /* The nav grows with the sidebar but scrolls internally on short windows,
+     so the brand, search and bottom status always stay reachable. */
+  overflow-y: auto;
 }
 
 .shell-nav-highlight {

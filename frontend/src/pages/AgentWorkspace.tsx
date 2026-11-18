@@ -10,6 +10,7 @@ import {
 import { LazyECharts } from '../components/charts/LazyECharts'
 import { CHART_TEXT } from '../styles/typography'
 import { useLocation, useNavigationType, useSearchParams } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
 import { ChatSidebar } from '../components/chat/ChatSidebar'
 import { ChatConversation } from '../components/chat/ChatConversation'
 import { ResearchChatInput } from '../components/chat/ResearchChatInput'
@@ -23,7 +24,9 @@ import { AttributionPanel } from '../components/agent/AttributionPanel'
 import { AlertsPanel } from '../components/agent/AlertsPanel'
 import { useAgentRun } from '../hooks/useAgentRun'
 import { useAgentChat } from '../hooks/useAgentChat'
-import { getStockKline } from '../services/api'
+import { getApiErrorMessage, getStockKline } from '../services/api'
+import { paperApi } from '../services/paper'
+import { paperKeys } from '../services/queryKeys'
 import type { ApprovalRequest } from '../types/agent'
 import type { DailyKline } from '../types'
 import { extractStockCode } from '../utils/stockIdentity'
@@ -157,6 +160,24 @@ export default function AgentWorkspace() {
     threadId: searchParams.get('thread_id'),
     onThreadChange: syncThread,
   })
+  const riskTabActive = researchTab === 'risk' && Boolean(run?.run_id)
+  const paperModeQuery = useQuery({
+    queryKey: paperKeys.summary(),
+    queryFn: () => paperApi.getSummary(),
+    enabled: riskTabActive,
+    staleTime: 0,
+  })
+  const refetchPaperMode = paperModeQuery.refetch
+  // Mode changes made in the paper workspace must be reflected here as soon as
+  // the user returns to this tab (staleTime 0 alone only helps on focus).
+  useEffect(() => {
+    if (!riskTabActive) return undefined
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void refetchPaperMode()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+  }, [riskTabActive, refetchPaperMode])
   const [klines, setKlines] = useState<DailyKline[]>([])
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
     readPanelPreference(SIDEBAR_COLLAPSED_KEY),
@@ -259,9 +280,7 @@ export default function AgentWorkspace() {
   const decideApproval = (
     approval: ApprovalRequest,
     decision: 'approved' | 'rejected',
-  ) => {
-    void decide(approval.id, decision)
-  }
+  ) => decide(approval.id, decision)
 
   const isResearchCollapsed = researchCollapsed && !compactResearch
   const renderSidebar = (collapsed: boolean, mobile = false) => (
@@ -488,6 +507,14 @@ export default function AgentWorkspace() {
                       runId={run?.run_id}
                       stockCode={stockCode}
                       data={riskData}
+                      executionMode={paperModeQuery.data?.execution_mode ?? null}
+                      modeLoading={paperModeQuery.isPending}
+                      modeError={
+                        paperModeQuery.isError
+                          ? getApiErrorMessage(paperModeQuery.error)
+                          : null
+                      }
+                      onRetryMode={() => void paperModeQuery.refetch()}
                       onAssessed={() => {
                         if (run) void attach(run.run_id)
                       }}

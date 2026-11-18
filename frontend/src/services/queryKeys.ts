@@ -1,3 +1,9 @@
+import type {
+  PaperOrderFilters,
+  PaperRecordFilters,
+  PaperRecordKind,
+} from '../types/paper'
+
 export const stockKeys = {
   all: ['stocks'] as const,
   list: (filters: {
@@ -62,4 +68,23 @@ export const agentKeys = {
   history: (cursor: number, limit: number) =>
     [...agentKeys.all, 'history', cursor, limit] as const,
   detail: (id: number) => [...agentKeys.all, 'detail', id] as const,
+  approvals: (runId: string) => [...agentKeys.all, 'approvals', runId] as const,
+  approvalsAll: () => [...agentKeys.all, 'approvals'] as const,
+}
+
+/**
+ * 模拟盘缓存键。`all` 是统一前缀；`ordersAll`/`recordsAll` 用作按资源失效的
+ * 前缀，具体查询在后续追加筛选与分页参数。
+ */
+export const paperKeys = {
+  all: ['paper'] as const,
+  summary: () => [...paperKeys.all, 'summary'] as const,
+  positions: () => [...paperKeys.all, 'positions'] as const,
+  orders: (filters: PaperOrderFilters) =>
+    [...paperKeys.all, 'orders', filters] as const,
+  ordersAll: () => [...paperKeys.all, 'orders'] as const,
+  records: (kind: PaperRecordKind, filters: PaperRecordFilters) =>
+    [...paperKeys.all, kind, filters] as const,
+  recordsAll: (kind: PaperRecordKind) => [...paperKeys.all, kind] as const,
+  riskSettings: () => [...paperKeys.all, 'risk-settings'] as const,
 }

@@ -7,10 +7,12 @@ import {
   RobotOutlined,
   StarFilled,
   StarOutlined,
+  WalletOutlined,
 } from '@ant-design/icons'
 import { LazyECharts } from '../components/charts/LazyECharts'
 import { CHART_TEXT } from '../styles/typography'
 import { ChartResetButton } from '../components/charts/ChartResetButton'
+import { PaperOrderDrawer } from '../components/paper/PaperOrderDrawer'
 import { QueryStatus } from '../components/research/QueryStatus'
 import { formatNumber, formatPercent, numberTone } from '../utils/dataFormat'
 import { useNavigate, useParams } from 'react-router-dom'
@@ -145,6 +147,7 @@ function StockChart() {
   const [period, setPeriod] = useState<KlinePeriod>('daily')
   const [resetKey, setResetKey] = useState(0)
   const [updatingWatchlist, setUpdatingWatchlist] = useState(false)
+  const [paperOpen, setPaperOpen] = useState(false)
   const overviewQuery = useQuery({
     queryKey: stockKeys.overview(code || ''),
     queryFn: () => getStockOverview(code as string),
@@ -211,6 +214,9 @@ function StockChart() {
             onClick={() => void toggleWatchlist()}
           >
             {overview?.watchlisted ? '已自选' : '加入自选'}
+          </Button>
+          <Button icon={<WalletOutlined />} onClick={() => setPaperOpen(true)}>
+            模拟交易
           </Button>
           <Button
             type="primary"
@@ -356,6 +362,12 @@ function StockChart() {
           </div>
         </aside>
       </section>
+
+      <PaperOrderDrawer
+        open={paperOpen}
+        stockCode={code}
+        onClose={() => setPaperOpen(false)}
+      />
     </div>
   )
 }

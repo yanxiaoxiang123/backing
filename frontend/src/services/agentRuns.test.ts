@@ -1,11 +1,31 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { QueryClient } from '@tanstack/react-query'
+import api from './api'
 import {
   AgentRunStream,
+  assessIntradayRunRisk,
+  assessRunRisk,
+  decideApproval,
   deriveBacktestData,
   deriveResearchClaims,
   deriveRiskData,
 } from './agentRuns'
-import type { RunDetail } from '../types/agent'
+import type {
+  IntradayRunRiskRequest,
+  IntradayRunRiskView,
+  PortfolioRiskAssessment,
+  PortfolioRiskIntent,
+  RunDetail,
+} from '../types/agent'
+
+vi.mock('./api', () => ({
+  default: { get: vi.fn(), post: vi.fn() },
+}))
+
+const mockApi = api as unknown as {
+  get: ReturnType<typeof vi.fn>
+  post: ReturnType<typeof vi.fn>
+}
 
 describe('derive* panel data from run steps', () => {
   const run: RunDetail = {
@@ -173,5 +193,90 @@ describe('AgentRunStream', () => {
     stream.stop()
     await vi.runAllTimersAsync()
     expect(states).toContain('closed')
+  })
+})
+
+describe('run risk request contracts', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('test_daily_run_calls_keep_default_contract', async () => {
+    const daily: PortfolioRiskIntent = {
+      targets: [
+        {
+          stock_code: 'sh.600000',
+          target_weight: 0.1,
+          stop_loss_pct: 0.05,
+          reason: '日线默认契约',
+        },
+      ],
+    }
+    mockApi.post.mockResolvedValueOnce({
+      data: { account_id: 'default' } as PortfolioRiskAssessment,
+    })
+
+    await assessRunRisk('run-1', daily)
+
+    expect(mockApi.post).toHaveBeenCalledWith('/agent-runs/run-1/risk', daily)
+    const body = mockApi.post.mock.calls[0][1] as Record<string, unknown>
+    expect(body).toEqual(daily)
+    expect(body).not.toHaveProperty('execution_mode')
+    expect(body).not.toHaveProperty('limit_prices')
+    expect(body).not.toHaveProperty('risk_settings_version')
+  })
+
+  it('test_intraday_run_risk_uses_explicit_mode_and_decimal_prices', async () => {
+    const intraday: IntradayRunRiskRequest = {
+      execution_mode: 'intraday_snapshot',
+      targets: [
+        {
+          stock_code: 'sh.600000',
+          target_weight: '0.1000',
+          stop_loss_pct: '0.0500',
+          reason: '盘中显式模式',
+        },
+      ],
+      limit_prices: { 'sh.600000': '10.0100' },
+      risk_settings_version: 3,
+    }
+    mockApi.post.mockResolvedValueOnce({
+      data: { risk_artifact_id: 9 } as IntradayRunRiskView,
+    })
+
+    await assessIntradayRunRisk('run-1', intraday)
+
+    expect(mockApi.post).toHaveBeenCalledWith('/agent-runs/run-1/risk', intraday)
+    const body = mockApi.post.mock.calls[0][1] as IntradayRunRiskRequest
+    expect(body.execution_mode).toBe('intraday_snapshot')
+    expect(body.limit_prices['sh.600000']).toBe('10.0100')
+    expect(typeof body.limit_prices['sh.600000']).toBe('string')
+    expect(body.risk_settings_version).toBe(3)
+  })
+})
+
+describe('approval mutation cache refresh', () => {
+  it('test_approval_mutation_refreshes_run_and_paper', async () => {
+    mockApi.post.mockResolvedValueOnce({ data: { status: 'approved' } })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
+
+    await decideApproval('run-1', 7, 'approved', client)
+
+    expect(mockApi.post).toHaveBeenCalledWith('/agent-runs/run-1/approvals/7/decide', {
+      decision: 'approved',
+      decided_by: 'workspace',
+    })
+    const keys = invalidate.mock.calls.map(([options]) =>
+      JSON.stringify(options?.queryKey),
+    )
+    expect(keys).toContain(JSON.stringify(['agent', 'approvals', 'run-1']))
+    expect(keys).toContain(JSON.stringify(['agent', 'approvals']))
+    expect(keys).toContain(JSON.stringify(['paper', 'summary']))
+    expect(keys).toContain(JSON.stringify(['paper', 'positions']))
+    expect(keys).toContain(JSON.stringify(['paper', 'orders']))
+    expect(keys).toContain(JSON.stringify(['paper', 'risk-settings']))
   })
 })

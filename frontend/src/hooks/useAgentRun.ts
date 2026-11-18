@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import type {
   AgentRunEvent,
+  ApprovalDecisionResult,
   ApprovalRequest,
   ArtifactRecord,
   BacktestPanelData,
@@ -47,7 +49,7 @@ export interface UseAgentRunResult {
   decide: (
     approvalId: number | string,
     decision: 'approved' | 'rejected',
-  ) => Promise<void>
+  ) => Promise<ApprovalDecisionResult>
 }
 
 /**
@@ -55,6 +57,7 @@ export interface UseAgentRunResult {
  * 页面刷新后由 run_id 恢复（任务 06 端点 + Last-Event-ID）。
  */
 export function useAgentRun(): UseAgentRunResult {
+  const queryClient = useQueryClient()
   const initialRunId = useRef<string | null>(
     typeof window === 'undefined'
       ? null
@@ -225,19 +228,33 @@ export function useAgentRun(): UseAgentRunResult {
   }, [runId, run?.status])
 
   const decide = useCallback(
-    async (approvalId: number | string, decision: 'approved' | 'rejected') => {
-      if (!runId) return
+    async (
+      approvalId: number | string,
+      decision: 'approved' | 'rejected',
+    ): Promise<ApprovalDecisionResult> => {
+      if (!runId) throw new Error('没有可审批的研究 Run')
       const version = runVersionRef.current
+      let result: ApprovalDecisionResult
       try {
-        await decideApproval(runId, approvalId, decision)
+        // Explicit QueryClient: the approval mutation must refresh both the
+        // Run's approvals and every paper read model after a real server hit.
+        result = await decideApproval(runId, approvalId, decision, queryClient)
       } catch (exc) {
         if (runVersionRef.current === version) setError(getApiErrorMessage(exc))
+        // Callers render the real failure; never report an unconfirmed success.
+        throw exc
       }
-      const fresh = await listApprovals(runId).catch(() => [])
+      if (runVersionRef.current !== version || activeRunIdRef.current !== runId)
+        return result
+      const [fresh] = await Promise.all([
+        listApprovals(runId).catch(() => []),
+        refresh(runId),
+      ])
       if (runVersionRef.current === version && activeRunIdRef.current === runId)
         setApprovals(fresh)
+      return result
     },
-    [runId],
+    [queryClient, refresh, runId],
   )
 
   useEffect(() => {

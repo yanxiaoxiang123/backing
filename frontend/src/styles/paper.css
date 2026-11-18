@@ -1,0 +1,221 @@
+/* ============================================
+   Paper trading workspace
+   Top account overview + equity curve, record tabs below.
+   Four text roles: 28 / 20 / 14 / 12. Red-up, green-down.
+   ============================================ */
+
+.paper-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  max-width: var(--content-max-width);
+  margin: 0 auto;
+  padding: var(--space-lg) 0 var(--space-3xl);
+}
+
+.paper-header {
+  align-items: flex-end;
+}
+
+.paper-overview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  padding: var(--panel-padding);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-canvas-lifted);
+}
+
+.paper-metrics {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--space-md);
+}
+
+.paper-metric {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.paper-metric span {
+  color: var(--color-text-secondary);
+  font-size: var(--fs-meta);
+  line-height: 1.4;
+}
+
+.paper-metric strong {
+  color: var(--color-ink);
+  font-size: var(--fs-title);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums lining-nums;
+  line-height: 1.25;
+}
+
+.paper-overview-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-md);
+  color: var(--color-text-secondary);
+  font-size: var(--fs-meta);
+}
+
+.paper-blockers {
+  margin: 0;
+  padding-left: var(--space-md);
+  font-size: var(--fs-meta);
+}
+
+.paper-controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding-top: var(--space-sm);
+  border-top: 1px solid var(--color-border);
+}
+
+.paper-equity {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.paper-equity-chart {
+  width: 100%;
+  height: 280px;
+}
+
+.paper-equity-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-lg);
+  color: var(--color-text-secondary);
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.paper-empty {
+  display: grid;
+  place-items: center;
+  min-height: 120px;
+  color: var(--color-text-tertiary);
+  font-size: var(--fs-body);
+}
+
+.paper-records-panel {
+  min-width: 0;
+}
+
+.paper-records {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.paper-records-note {
+  font-size: var(--fs-meta);
+}
+
+.paper-records-disclosure {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-inner);
+  background: var(--color-surface-subtle);
+  font-size: var(--fs-meta);
+}
+
+.paper-records-disclosure strong {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+.paper-records .ant-table-wrapper {
+  min-width: 0;
+}
+
+.paper-records .ant-table {
+  font-size: var(--fs-body);
+}
+
+.paper-records .ant-table-cell {
+  white-space: nowrap;
+}
+
+.agent-intraday-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  margin-bottom: var(--space-md);
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-inner);
+  background: var(--color-surface-subtle);
+}
+
+.agent-intraday-settings p {
+  margin: 0;
+  font-size: var(--fs-body);
+}
+
+.paper-editor-label {
+  display: block;
+  margin-bottom: var(--space-xs);
+  color: var(--color-text-secondary);
+  font-size: var(--fs-meta);
+}
+
+@media (max-width: 960px) {
+  .paper-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .paper-page {
+    gap: var(--space-md);
+    padding-top: var(--space-md);
+  }
+
+  .paper-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-md);
+  }
+
+  .paper-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .paper-metric strong {
+    font-size: var(--fs-body);
+  }
+
+  .paper-overview,
+  .paper-equity {
+    border-radius: var(--radius-inner);
+  }
+
+  .paper-equity-chart {
+    height: 220px;
+  }
+
+  .paper-controls .ant-space {
+    width: 100%;
+  }
+
+  .paper-controls .ant-space-item {
+    flex: 1 1 auto;
+  }
+
+  .paper-controls .ant-btn,
+  .paper-controls .ant-segmented {
+    width: 100%;
+  }
+}

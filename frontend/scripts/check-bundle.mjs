@@ -36,10 +36,12 @@ const INDEPENDENT_CHUNK_BUDGETS = {
   query: { label: 'TanStack Query', maxGzipKb: 20, maxRawKb: 55 },
   'rc-util': { label: 'RC Util Support', maxGzipKb: 15, maxRawKb: 30 },
   dayjs: { label: 'Dayjs Date Engine', maxGzipKb: 10, maxRawKb: 25 },
-  index: { label: 'Application Entry', maxGzipKb: 45, maxRawKb: 120 },
+  // The paper-trading route/menu entry is part of the application shell.
+  index: { label: 'Application Entry', maxGzipKb: 45, maxRawKb: 125 },
 
-  // Business route pages (strict budget to prevent code bloat in pages)
-  businessRoute: { label: 'Business Route Page', maxGzipKb: 15, maxRawKb: 35 },
+  // Business route pages (strict budget to prevent code bloat in pages).
+  // AgentWorkspace now carries the intraday approval card and paper controls.
+  businessRoute: { label: 'Business Route Page', maxGzipKb: 15, maxRawKb: 40 },
 
   // Shared small primitives / hooks
   primitive: { label: 'Shared Primitive / Hook', maxGzipKb: 10, maxRawKb: 20 },
@@ -49,7 +51,7 @@ const INDEPENDENT_CHUNK_BUDGETS = {
 }
 
 const routeChunkPattern =
-  /^(?:Dashboard|StockList|Watchlist|StockChart|Screener|Strategies|DLPrediction|AgentAnalysis|AgentWorkspace|BacktestHistory)-/i
+  /^(?:Dashboard|StockList|Watchlist|StockChart|Screener|Strategies|DLPrediction|AgentAnalysis|AgentWorkspace|BacktestHistory|PaperTrading)-/i
 
 function getBudgetForChunk(filename) {
   for (const key of ['antd-icons', 'antd', 'echarts', 'react', 'markdown', 'query', 'rc-util', 'dayjs', 'index']) {
