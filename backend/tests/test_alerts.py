@@ -6,16 +6,12 @@
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app.agent_api.paper import router
 from app.agent_runtime import alerts as alert_service
-from app.auth import get_current_api_key
-from app.config import Base, get_db
+from app.config import Base
 from app.models.agent_runtime import AgentRun, ToolCallRecord
 from app.models.alerts import AlertRecord
 from app.models.models import DailyKline, Stock
@@ -181,31 +177,8 @@ class TestChecks:
 
 
 @pytest.fixture()
-def client():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(bind=engine)
-    TestingSession = sessionmaker(bind=engine, expire_on_commit=False)
-
-    app = FastAPI()
-    app.include_router(router, prefix="/api/v1")
-
-    def override_db():
-        db = TestingSession()
-        try:
-            yield db
-        finally:
-            db.close()
-
-    async def fake_key():
-        return "test-key"
-
-    app.dependency_overrides[get_db] = override_db
-    app.dependency_overrides[get_current_api_key] = fake_key
-    return TestClient(app)
+def client(router_client):
+    return router_client(router)
 
 
 class TestApi:

@@ -1,45 +1,20 @@
 import { Card, Tag, Row, Col, Empty } from 'antd'
 import type { AgentStage } from '../../types'
 import { FONT_SIZE } from '../../styles/typography'
-import { formatPercent, isFiniteNumber } from '../../utils/dataFormat'
+import {
+  formatAnalysisConfidence,
+  getAnalysisSignal,
+  getAnalysisStageLabel,
+} from '../../utils/analysisDisplay'
 
 interface StageCardProps {
   stage: AgentStage
   index: number
 }
 
-const stageLabels: Record<string, string> = {
-  technical_analysis: '技术分析',
-  intel: '情报分析',
-  risk: '风险评估',
-  strategy: '策略评估',
-  decision: '决策',
-}
-
-function getSignalColor(signal: string) {
-  switch (signal) {
-    case 'buy':
-      return 'red'
-    case 'sell':
-      return 'green'
-    default:
-      return 'default'
-  }
-}
-
-function getSignalLabel(signal: string) {
-  switch (signal) {
-    case 'buy':
-      return '买入'
-    case 'sell':
-      return '卖出'
-    default:
-      return '持有'
-  }
-}
-
 export function StageCard({ stage }: StageCardProps) {
-  const label = stageLabels[stage.stage_name] || stage.stage_name
+  const label = getAnalysisStageLabel(stage.stage_name)
+  const signal = getAnalysisSignal(stage.opinion?.signal)
 
   return (
     <Card
@@ -74,10 +49,10 @@ export function StageCard({ stage }: StageCardProps) {
         <Row gutter={16} align="top">
           <Col xs={24} sm={6} style={{ marginBottom: 12 }}>
             <Tag
-              color={getSignalColor(stage.opinion.signal)}
+              color={signal.color}
               style={{ fontSize: FONT_SIZE.meta, padding: '2px 8px' }}
             >
-              {getSignalLabel(stage.opinion.signal)}
+              {signal.label}
             </Tag>
             <div
               style={{
@@ -86,13 +61,7 @@ export function StageCard({ stage }: StageCardProps) {
                 marginTop: 'var(--space-xs)',
               }}
             >
-              置信度:{' '}
-              {formatPercent(
-                isFiniteNumber(stage.opinion.confidence)
-                  ? stage.opinion.confidence * 100
-                  : null,
-                0,
-              )}
+              置信度: {formatAnalysisConfidence(stage.opinion.confidence)}
             </div>
           </Col>
           <Col xs={24} sm={18}>

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Agent 配置模块"""
 
-from typing import Optional
+from typing import Dict, Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from app.runtime_env import backend_env_file
@@ -37,3 +37,21 @@ class AgentSettings(BaseSettings):
 
 
 agent_settings = AgentSettings()
+
+
+def get_proxy_dict() -> Optional[Dict[str, str]]:
+    """获取代理配置"""
+    from app.config import settings
+
+    if not getattr(settings, "USE_PROXY", False):
+        return None
+
+    proxy_host = getattr(settings, "PROXY_HOST", None)
+    proxy_port = getattr(settings, "PROXY_PORT", None)
+    if not proxy_host or not proxy_port:
+        raise ValueError(
+            "USE_PROXY is enabled but PROXY_HOST or PROXY_PORT is not set in configuration"
+        )
+    proxy_url = f"http://{proxy_host}:{proxy_port}"
+
+    return {"http": proxy_url, "https": proxy_url}

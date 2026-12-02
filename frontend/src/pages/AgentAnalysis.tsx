@@ -58,6 +58,7 @@ import { buildAgentReportHtml } from '../utils/reportHtml'
 import { PageHeader } from '../components/research/ResearchPrimitives'
 import { QueryStatus } from '../components/research/QueryStatus'
 import { ChartResetButton } from '../components/charts/ChartResetButton'
+import { getAnalysisSignal, getAnalysisStageLabel } from '../utils/analysisDisplay'
 import { formatDate, formatNumber, isFiniteNumber } from '../utils/dataFormat'
 
 const { Option } = Select
@@ -199,28 +200,6 @@ export default function AgentAnalysis() {
 
   // 统一任务轮询（默认 10 分钟超时；卸载自动取消）
   const { waitForJob } = useJobPolling<AgentAnalyzeResponse>({ timeoutMs: 600000 })
-
-  const getSignalColor = (signal: string) => {
-    switch (signal) {
-      case 'buy':
-        return 'red'
-      case 'sell':
-        return 'green'
-      default:
-        return 'default'
-    }
-  }
-
-  const getSignalLabel = (signal: string) => {
-    switch (signal) {
-      case 'buy':
-        return '买入'
-      case 'sell':
-        return '卖出'
-      default:
-        return '持有'
-    }
-  }
 
   const copyToClipboard = async (text: string) => {
     try {
@@ -417,9 +396,10 @@ export default function AgentAnalysis() {
       dataIndex: 'final_signal',
       key: 'signal',
       width: 80,
-      render: (signal: string) => (
-        <Tag color={getSignalColor(signal)}>{getSignalLabel(signal)}</Tag>
-      ),
+      render: (signal: string) => {
+        const { color, label } = getAnalysisSignal(signal)
+        return <Tag color={color}>{label}</Tag>
+      },
     },
     {
       title: '置信度',
@@ -651,13 +631,6 @@ export default function AgentAnalysis() {
           <Row gutter={[0, 8]}>
             {jobStages.length > 0
               ? jobStages.map((stage, index) => {
-                  const stageNames: Record<string, string> = {
-                    technical_analysis: '技术分析',
-                    intel: '情报分析',
-                    risk: '风险评估',
-                    strategy: '策略评估',
-                    decision: '决策',
-                  }
                   const isRunning = stage.status === 'running'
                   const isCompleted = stage.status === 'completed'
                   const isFailed = stage.status === 'failed'
@@ -690,7 +663,7 @@ export default function AgentAnalysis() {
                           </Col>
                           <Col flex="auto">
                             <div style={{ fontWeight: 500 }}>
-                              {stageNames[stage.stage_name] || stage.stage_name}
+                              {getAnalysisStageLabel(stage.stage_name)}
                             </div>
                           </Col>
                           <Col span={6}>

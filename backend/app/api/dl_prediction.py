@@ -3,7 +3,7 @@ DL 预测 API 接口
 """
 
 import logging
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
@@ -18,6 +18,9 @@ from app.services.job_store import job_store
 from app.services.market_data import digest
 from app.services.tasks import get_task_executor
 from app.services.baostock_service import BaostockService
+from app.services.baostock_service import (
+    legacy_prediction_baostock_code as _convert_to_baostock_code,
+)
 from app.services.dl_prediction.backtest import DLBacktester
 from app.services.dl_prediction.predictor import DLPredictor
 
@@ -97,6 +100,7 @@ class DLPredictionData(BaseModel):
     prediction_dates: List[str]
     predicted_prices: List[float]
     kline_data: List[dict]
+    prediction_backend: Literal["lstm_finance_llama", "technical_indicator"]
 
 
 class DLPredictResponse(BaseModel):
@@ -183,13 +187,3 @@ def backtest(request: DLBacktestRequest, _: str = Depends(get_current_api_key)):
     except Exception as exc:
         logger.exception("回测失败")
         raise ExternalServiceError("backtest_failed", str(exc)) from exc
-
-
-def _convert_to_baostock_code(stock_code: str) -> str:
-    """转换股票代码为 baostock 格式"""
-    if stock_code.startswith("6"):
-        return f"sh.{stock_code}"
-    elif stock_code.startswith(("0", "3")):
-        return f"sz.{stock_code}"
-    else:
-        return stock_code

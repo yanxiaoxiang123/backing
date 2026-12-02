@@ -38,6 +38,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
+from app.agent_runtime.paper.account import DEFAULT_ACCOUNT_ID, load_account
 from app.agent_runtime.paper.contracts import (
     ExecutionFacts,
     QuoteEvidence,
@@ -55,7 +56,6 @@ from app.agent_runtime.paper.errors import (
     PaperHistoricalCompanyActionsRequired,
     PaperLedgerBusy,
     PaperModeConflict,
-    PaperOrderNotExecutable,
 )
 from app.agent_runtime.paper.intraday_rules import qualify_quote, trading_date
 from app.agent_runtime.paper.ledger import (
@@ -88,7 +88,6 @@ from app.services.market_data import naive_utc
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_ACCOUNT_ID = "default"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 MARKET_CLOSE = time(15, 0)
 ENGINE_ACTOR = "paper-engine"
@@ -169,17 +168,6 @@ def _run(db: Session, action: Callable[[], Any]) -> Any:
             db.rollback()
             raise
     return value
-
-
-def _load_account(db: Session) -> PaperAccount:
-    account = (
-        db.query(PaperAccount)
-        .filter(PaperAccount.account_id == DEFAULT_ACCOUNT_ID)
-        .one_or_none()
-    )
-    if account is None:
-        raise PaperOrderNotExecutable("paper account is not initialized")
-    return account
 
 
 def _status(account: PaperAccount) -> dict[str, Any]:
@@ -571,7 +559,7 @@ def _order_is_due(order: PaperOrder, now: datetime, today: date) -> str | None:
 
 
 def _expire_locked(db: Session, now: datetime) -> int:
-    account = _load_account(db)
+    account = load_account(db)
     now = _aware_utc(now)
     today = trading_date(now)
     db.flush()
@@ -688,7 +676,7 @@ def recover_paper_account(
     at = _aware_utc(now)
 
     def action() -> ReplayAudit:
-        account = _load_account(db)
+        account = load_account(db)
         audit = audit_paper_ledger(db)
         expired = _expire_locked(db, at)
         settled = 0
@@ -809,7 +797,7 @@ def set_execution_mode(
         raise TypeError("facts must be ExecutionFacts")
 
     def action() -> PaperControlView:
-        account = _load_account(db)
+        account = load_account(db)
         if account.execution_mode == target:
             return _view(account, corporate_action_blockers(db))
 
@@ -970,7 +958,7 @@ def set_trading_state(
     desired = bool(paused)
 
     def action() -> PaperControlView:
-        account = _load_account(db)
+        account = load_account(db)
         if bool(account.paused) != desired:
             account.paused = desired
             account.revision = int(account.revision or 0) + 1

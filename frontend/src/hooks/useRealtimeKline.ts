@@ -141,6 +141,7 @@ export function useRealtimeKline(code: string | undefined, period: KlinePeriod) 
         void loadFallback()
       }
       socket.onclose = () => {
+        if (socketRef.current !== socket) return
         socketRef.current = null
         setConnected(false)
         if (!cancelled) {

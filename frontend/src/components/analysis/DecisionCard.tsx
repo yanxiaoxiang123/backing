@@ -1,12 +1,8 @@
 import { Card, Tag } from 'antd'
 import type { AgentAnalyzeResponse } from '../../types'
 import { Prose } from '../Prose'
-import {
-  formatNumber,
-  formatPercent,
-  isFiniteNumber,
-  tradeAction,
-} from '../../utils/dataFormat'
+import { formatAnalysisConfidence } from '../../utils/analysisDisplay'
+import { formatNumber, tradeAction } from '../../utils/dataFormat'
 
 export function DecisionCard({ result }: { result: AgentAnalyzeResponse }) {
   const signal =
@@ -26,15 +22,7 @@ export function DecisionCard({ result }: { result: AgentAnalyzeResponse }) {
           <span>
             {result.stock_name || result.stock_code} · {result.stock_code}
           </span>
-          <span>
-            置信度{' '}
-            {formatPercent(
-              isFiniteNumber(result.final_confidence)
-                ? result.final_confidence * 100
-                : null,
-              0,
-            )}
-          </span>
+          <span>置信度 {formatAnalysisConfidence(result.final_confidence)}</span>
           <span>耗时 {formatNumber(result.duration_s, 1)} 秒</span>
         </div>
         {result.final_reason && (

@@ -9,40 +9,14 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app.agent_api.tools import router
-from app.auth import get_current_api_key
-from app.config import Base, get_db
+from app.config import Base
 
 
 @pytest.fixture()
-def client():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(bind=engine)
-    TestingSession = sessionmaker(bind=engine, expire_on_commit=False)
-
-    app = FastAPI()
-    app.include_router(router, prefix="/api/v1")
-
-    def override_db():
-        db = TestingSession()
-        try:
-            yield db
-        finally:
-            db.close()
-
-    async def fake_key():
-        return "test-key"
-
-    app.dependency_overrides[get_db] = override_db
-    app.dependency_overrides[get_current_api_key] = fake_key
-    return TestClient(app)
+def client(router_client):
+    return router_client(router)
 
 
 def test_invoke_market_kline(client, monkeypatch):

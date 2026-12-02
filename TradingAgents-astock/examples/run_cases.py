@@ -19,7 +19,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from tradingagents.graph.trading_graph import TradingAgentsGraph
-from tradingagents.default_config import DEFAULT_CONFIG
+from tradingagents.default_config import DEFAULT_CONFIG as DEFAULT_CONFIG
+from tradingagents.default_config import build_minimax_astock_config as build_config
 
 # ── Config ───────────────────────────────────────────────────────────────────
 
@@ -43,25 +44,6 @@ TICKERS = {
     "300124": "汇川技术 (创业板·工业自动化)",
 }
 # fmt: on
-
-
-def build_config() -> dict:
-    """Build the TradingAgents config for case runs."""
-    config = DEFAULT_CONFIG.copy()
-    config["llm_provider"] = "minimax"
-    config["deep_think_llm"] = "MiniMax-M2.7"
-    config["quick_think_llm"] = "MiniMax-M2.7-highspeed"
-    config["data_vendors"] = {
-        "core_stock_apis": "a_stock",
-        "technical_indicators": "a_stock",
-        "fundamental_data": "a_stock",
-        "news_data": "a_stock",
-        "signal_data": "a_stock",
-    }
-    config["max_debate_rounds"] = 1
-    config["max_risk_discuss_rounds"] = 1
-    config["output_language"] = "Chinese"
-    return config
 
 
 def run_single(ticker: str, label: str, config: dict) -> None:

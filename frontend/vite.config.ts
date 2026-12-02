@@ -6,6 +6,7 @@ import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import viteCompression from 'vite-plugin-compression'
 import { visualizer } from 'rollup-plugin-visualizer'
+import type { Connect } from 'vite'
 
 const projectRoot = fileURLToPath(new URL('.', import.meta.url))
 const fontEntry = join(projectRoot, 'public', 'fonts', 'inter', 'index.css')
@@ -28,37 +29,23 @@ const selfHostedFonts = {
   },
 }
 
+function registerWelcomeIndex(server: { middlewares: Connect.Server }) {
+  server.middlewares.use((req, _res, next) => {
+    const url = req.url || ''
+    if (url === '/welcome' || url === '/welcome/' || url.startsWith('/welcome/?')) {
+      req.url = '/welcome/index.html'
+    }
+    next()
+  })
+}
+
 export default defineConfig({
   plugins: [
     selfHostedFonts,
     {
       name: 'welcome-directory-index',
-      configureServer(server) {
-        server.middlewares.use((req, _res, next) => {
-          const url = req.url || ''
-          if (
-            url === '/welcome' ||
-            url === '/welcome/' ||
-            url.startsWith('/welcome/?')
-          ) {
-            req.url = '/welcome/index.html'
-          }
-          next()
-        })
-      },
-      configurePreviewServer(server) {
-        server.middlewares.use((req, _res, next) => {
-          const url = req.url || ''
-          if (
-            url === '/welcome' ||
-            url === '/welcome/' ||
-            url.startsWith('/welcome/?')
-          ) {
-            req.url = '/welcome/index.html'
-          }
-          next()
-        })
-      },
+      configureServer: registerWelcomeIndex,
+      configurePreviewServer: registerWelcomeIndex,
     },
     react(),
     viteCompression({

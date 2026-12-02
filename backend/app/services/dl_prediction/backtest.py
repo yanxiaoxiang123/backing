@@ -9,7 +9,7 @@ from typing import Any, Dict, Tuple
 import numpy as np
 import pandas as pd
 
-from app.services.baostock_service import BaostockService
+from app.services.baostock_service import BaostockService, legacy_prediction_baostock_code
 from app.services.dl_prediction.features import DLFeatures
 from app.services.dl_prediction.model_loader import DLModelLoader
 
@@ -448,11 +448,4 @@ class DLBacktester:
             "close_prices": close_prices,
         }
 
-    def _convert_to_baostock_code(self, stock_code: str) -> str:
-        """转换股票代码为 baostock 格式"""
-        if stock_code.startswith("6"):
-            return f"sh.{stock_code}"
-        elif stock_code.startswith(("0", "3")):
-            return f"sz.{stock_code}"
-        else:
-            return stock_code
+    _convert_to_baostock_code = staticmethod(legacy_prediction_baostock_code)

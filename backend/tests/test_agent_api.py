@@ -5,43 +5,13 @@ artifacts、404/422、认证依赖走 override（既有 auth 体系由 test_auth
 """
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app.agent_api.routes import router
-from app.auth import get_current_api_key
-from app.config import Base, get_db
 
 
 @pytest.fixture()
-def client():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,  # 共享同一内存库（TestClient 跨请求/线程）
-    )
-    Base.metadata.create_all(bind=engine)
-    TestingSession = sessionmaker(bind=engine, expire_on_commit=False)
-
-    app = FastAPI()
-    app.include_router(router, prefix="/api/v1")
-
-    def override_db():
-        db = TestingSession()
-        try:
-            yield db
-        finally:
-            db.close()
-
-    async def fake_key():
-        return "test-key"
-
-    app.dependency_overrides[get_db] = override_db
-    app.dependency_overrides[get_current_api_key] = fake_key
-    return TestClient(app)
+def client(router_client):
+    return router_client(router)
 
 
 def _create(client, **overrides):

@@ -30,6 +30,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -164,5 +165,49 @@ describe('useRealtimeKline', () => {
       '/api/v1/ws/realtime/600036?period=5m',
     )
     unmount()
+  })
+
+  it('keeps the replacement socket connected and closes it on unmount', async () => {
+    mockedGetRealtimeBars.mockResolvedValue({ success: true, code: '600036', data: [] })
+
+    const { result, rerender, unmount } = renderHook(
+      ({ period }: { period: 'daily' | '5m' }) => useRealtimeKline('600036', period),
+      { initialProps: { period: 'daily' } },
+    )
+    const [dailySocket] = MockWebSocket.instances
+
+    rerender({ period: '5m' })
+    const [, minuteSocket] = MockWebSocket.instances
+    expect(dailySocket.close).toHaveBeenCalledOnce()
+
+    await act(async () => {
+      minuteSocket.onopen?.()
+      dailySocket.onclose?.()
+    })
+
+    expect(result.current.connected).toBe(true)
+    unmount()
+    expect(minuteSocket.close).toHaveBeenCalledOnce()
+  })
+
+  it('reconnects after the active socket closes', async () => {
+    vi.useFakeTimers()
+    mockedGetRealtimeBars.mockResolvedValue({ success: true, code: '600036', data: [] })
+    const { result, unmount } = renderHook(() => useRealtimeKline('600036', 'daily'))
+    const [firstSocket] = MockWebSocket.instances
+
+    await act(async () => firstSocket.onopen?.())
+    expect(result.current.connected).toBe(true)
+    act(() => firstSocket.onclose?.())
+    expect(result.current.connected).toBe(false)
+
+    await act(async () => vi.advanceTimersByTimeAsync(2000))
+    expect(MockWebSocket.instances).toHaveLength(2)
+    const [, replacementSocket] = MockWebSocket.instances
+    act(() => replacementSocket.onopen?.())
+
+    expect(result.current.connected).toBe(true)
+    unmount()
+    expect(replacementSocket.close).toHaveBeenCalledOnce()
   })
 })

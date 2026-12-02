@@ -15,7 +15,8 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 load_dotenv(_PROJECT_ROOT / ".env")
 
-from tradingagents.default_config import DEFAULT_CONFIG  # noqa: E402
+from tradingagents.default_config import DEFAULT_CONFIG as DEFAULT_CONFIG  # noqa: E402
+from tradingagents.default_config import build_minimax_astock_config as _build_config  # noqa: E402
 
 from web.components.progress_panel import render_progress  # noqa: E402
 from web.components.report_viewer import render_report  # noqa: E402
@@ -126,26 +127,6 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
-
-
-# ── Build config ─────────────────────────────────────────────────────────────
-
-def _build_config() -> dict:
-    config = DEFAULT_CONFIG.copy()
-    config["llm_provider"] = "minimax"
-    config["deep_think_llm"] = "MiniMax-M2.7"
-    config["quick_think_llm"] = "MiniMax-M2.7-highspeed"
-    config["data_vendors"] = {
-        "core_stock_apis": "a_stock",
-        "technical_indicators": "a_stock",
-        "fundamental_data": "a_stock",
-        "news_data": "a_stock",
-        "signal_data": "a_stock",
-    }
-    config["max_debate_rounds"] = 1
-    config["max_risk_discuss_rounds"] = 1
-    config["output_language"] = "Chinese"
-    return config
 
 
 # ── Sidebar ──────────────────────────────────────────────────────────────────

@@ -14,16 +14,13 @@ def initialize_config():
 
 def set_config(config: Dict):
     """Update the configuration with custom values."""
-    global _config
-    if _config is None:
-        _config = default_config.DEFAULT_CONFIG.copy()
+    initialize_config()
     _config.update(config)
 
 
 def get_config() -> Dict:
     """Get the current configuration."""
-    if _config is None:
-        initialize_config()
+    initialize_config()
     return _config.copy()
 
 

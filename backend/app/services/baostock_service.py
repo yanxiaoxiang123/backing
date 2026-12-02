@@ -22,6 +22,15 @@ logger = logging.getLogger(__name__)
 _bs_lock = threading.RLock()
 
 
+def legacy_prediction_baostock_code(stock_code: str) -> str:
+    """Add a market prefix to bare codes handled by legacy prediction."""
+    if stock_code.startswith("6"):
+        return f"sh.{stock_code}"
+    if stock_code.startswith(("0", "3")):
+        return f"sz.{stock_code}"
+    return stock_code
+
+
 class BaostockService:
     def __init__(self):
         self.is_login = False

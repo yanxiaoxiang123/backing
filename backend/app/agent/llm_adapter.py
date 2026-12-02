@@ -8,27 +8,9 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 import httpx
 import requests
 
-from app.agent.config import agent_settings
+from app.agent.config import agent_settings, get_proxy_dict
 
 logger = logging.getLogger(__name__)
-
-
-def get_proxy_dict() -> Optional[Dict[str, str]]:
-    """获取代理配置"""
-    from app.config import settings
-
-    if not getattr(settings, "USE_PROXY", False):
-        return None
-
-    proxy_host = getattr(settings, "PROXY_HOST", None)
-    proxy_port = getattr(settings, "PROXY_PORT", None)
-    if not proxy_host or not proxy_port:
-        raise ValueError(
-            "USE_PROXY is enabled but PROXY_HOST or PROXY_PORT is not set in configuration"
-        )
-    proxy_url = f"http://{proxy_host}:{proxy_port}"
-
-    return {"http": proxy_url, "https": proxy_url}
 
 
 class LLMToolAdapter:

@@ -1,7 +1,11 @@
+from unittest.mock import Mock, patch
+
+import pandas as pd
 import pytest
 
 from app.api.dl_prediction import _convert_to_baostock_code
 from app.services.baostock_service import BaostockService
+from app.services.dl_prediction import model_loader
 from app.services.dl_prediction.backtest import DLBacktester
 from app.services.dl_prediction.predictor import _next_business_dates
 
@@ -27,6 +31,9 @@ def test_next_business_dates_are_unique_and_skip_weekends():
         ("300750", "sz.300750", "300750"),
         ("sh.600000", "sh.600000", "600000"),
         ("sz.000001", "sz.000001", "000001"),
+        ("SH.600000", "SH.600000", "600000"),
+        ("830799", "830799", "830799"),
+        ("", "", ""),
     ],
 )
 def test_convert_to_baostock_code_and_downstream_akshare_symbol(
@@ -64,8 +71,6 @@ def _build_test_client():
 
 
 def test_predict_failure_raises_502_contract():
-    from unittest.mock import patch
-
     client = _build_test_client()
     with patch("app.api.dl_prediction.BaostockService") as mock_bs:
         mock_bs.return_value.get_daily_kline.side_effect = RuntimeError("网络异常")
@@ -77,9 +82,46 @@ def test_predict_failure_raises_502_contract():
         assert "网络异常" in body["error"]["message"]
 
 
-def test_backtest_failure_raises_502_contract():
-    from unittest.mock import patch
+@pytest.mark.parametrize(
+    ("has_definition", "has_weights", "torch_attempts"),
+    [(False, True, 0), (True, False, 0), (True, True, 1)],
+    ids=["missing-definition", "missing-weights", "torch-unavailable"],
+)
+def test_predict_falls_back_without_importing_torch_during_cleanup(
+    monkeypatch, tmp_path, has_definition, has_weights, torch_attempts,
+):
+    definition = tmp_path / "mg.py"
+    weights = tmp_path / "model.pth"
+    if has_definition:
+        definition.touch()
+    if has_weights:
+        weights.touch()
+    monkeypatch.setattr(model_loader, "_STOCK_MODEL_PATH", definition)
+    monkeypatch.setattr(model_loader.settings, "DL_MODEL_PATH", str(tmp_path))
+    monkeypatch.setattr(model_loader.settings, "DL_MODEL_NAME", weights.name)
+    monkeypatch.setattr(model_loader, "_stock_model_class", None)
+    monkeypatch.setattr(model_loader, "_torch", None)
+    monkeypatch.setattr(model_loader.DLModelLoader, "_instance", None)
+    get_torch = Mock(side_effect=ImportError("torch unavailable"))
+    monkeypatch.setattr(model_loader, "_get_torch", get_torch)
 
+    history = pd.DataFrame({
+        "date": pd.bdate_range("2026-09-01", periods=40),
+        "open": 10.0, "high": 11.0, "low": 9.0, "close": 10.0, "volume": 1000,
+    })
+    with _build_test_client() as client, patch("app.api.dl_prediction.BaostockService") as mock_bs:
+        mock_bs.return_value.get_daily_kline.return_value = history
+        response = client.post("/api/v1/dl/predict", json={"stock_code": "600000"})
+
+    assert get_torch.call_count == torch_attempts
+    assert response.status_code == 200
+    body = response.json()
+    assert body["success"] is True
+    assert body["data"]["prediction_backend"] == "technical_indicator"
+    assert len(body["data"]["predicted_prices"]) == model_loader.settings.DL_OUTPUT_SIZE
+
+
+def test_backtest_failure_raises_502_contract():
     client = _build_test_client()
     with patch("app.api.dl_prediction.DLBacktester") as mock_bt:
         mock_bt.return_value.run_backtest.side_effect = RuntimeError("计算错误")
@@ -99,8 +141,6 @@ def test_backtest_failure_raises_502_contract():
 
 
 def test_predict_empty_data_returns_404():
-    from unittest.mock import patch
-
     client = _build_test_client()
     with patch("app.api.dl_prediction.BaostockService") as mock_bs:
         mock_bs.return_value.get_daily_kline.return_value = None

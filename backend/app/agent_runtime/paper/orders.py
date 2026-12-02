@@ -35,6 +35,8 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.agent_runtime.paper.account import DEFAULT_ACCOUNT_ID as DEFAULT_ACCOUNT_ID
+from app.agent_runtime.paper.account import load_account
 from app.agent_runtime.paper.contracts import (
     ExecutionFacts,
     OrderIntent,
@@ -82,7 +84,6 @@ from app.models.paper_trading import (
     PaperRiskCheck,
 )
 
-DEFAULT_ACCOUNT_ID = "default"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 PREVIEW_TTL_SECONDS = 30
 #: A confirmation/approval must not authorize facts collected much earlier.
@@ -208,17 +209,6 @@ def _run(db: Session, action: Callable[[], _T]) -> _T:
             db.rollback()
             raise
     return value
-
-
-def _load_account(db: Session) -> PaperAccount:
-    account = (
-        db.query(PaperAccount)
-        .filter(PaperAccount.account_id == DEFAULT_ACCOUNT_ID)
-        .one_or_none()
-    )
-    if account is None:
-        raise PaperOrderNotExecutable("paper account is not initialized")
-    return account
 
 
 def _ensure_run(db: Session, run_id: str) -> None:
@@ -764,7 +754,7 @@ def preview_manual_order(
         raise TypeError("facts must be ExecutionFacts")
 
     def action() -> PreviewView:
-        account = _load_account(db)
+        account = load_account(db)
         reasons = _gate_reasons(db, account, facts, intent, now)
         soft_blockers = _soft_corporate_blockers(db)
         decision, account_facts, settings = _evaluate(
@@ -851,7 +841,7 @@ def _confirm_locked(
     if existing is not None:
         return _order_view(db, existing)
 
-    account = _load_account(db)
+    account = load_account(db)
     settings = get_risk_settings(db)
     check = _load_preview(db, preview_id)
     payload = dict(check.input_json or {})
@@ -1012,7 +1002,7 @@ def _propose_locked(
         return _order_view(db, existing)
 
     _ensure_run(db, run_id)
-    account = _load_account(db)
+    account = load_account(db)
     # Artifact/settings validation precedes the account gates so a proposal on
     # an older risk settings version always reports ``risk_settings_changed``.
     saved = validate_intraday_risk_artifact(
@@ -1240,7 +1230,7 @@ def _decide_locked(
         )
         return _order_view(db, order)
 
-    account = _load_account(db)
+    account = load_account(db)
     intent = _order_intent(order)
     if order.risk_artifact_id is None:
         raise PaperOrderNotExecutable("approval is missing its risk artifact")

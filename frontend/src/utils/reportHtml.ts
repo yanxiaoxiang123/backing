@@ -1,14 +1,11 @@
 import type { AgentAnalyzeResponse } from '../types'
+import {
+  formatAnalysisConfidence,
+  getAnalysisSignal,
+  getAnalysisStageLabel,
+} from './analysisDisplay'
 import { escapeHtml, safeHttpUrl } from './safeHtml'
-import { formatNumber, formatPercent, isFiniteNumber } from './dataFormat'
-
-const STAGE_LABELS: Record<string, string> = {
-  technical_analysis: '技术分析',
-  intel: '情报分析',
-  risk: '风险评估',
-  strategy: '策略评估',
-  decision: '决策',
-}
+import { formatNumber } from './dataFormat'
 
 const SIGNAL_COLORS = {
   buy: '#c4242a',
@@ -16,20 +13,9 @@ const SIGNAL_COLORS = {
   hold: '#8c8c8c',
 } as const
 
-function signalLabel(signal: string): string {
-  return signal === 'buy' ? '买入' : signal === 'sell' ? '卖出' : '持有'
-}
-
 function signalColor(signal: string): string {
   return SIGNAL_COLORS[signal as keyof typeof SIGNAL_COLORS] ?? SIGNAL_COLORS.hold
 }
-
-function safeNumber(value: unknown, digits = 1): string {
-  return formatNumber(value, digits)
-}
-
-const confidence = (value: unknown) =>
-  formatPercent(isFiniteNumber(value) ? value * 100 : null, 0)
 
 /**
  * Build a standalone, print-friendly report from a typed API response.
@@ -39,13 +25,13 @@ const confidence = (value: unknown) =>
 export function buildAgentReportHtml(report: AgentAnalyzeResponse): string {
   const stageRows = report.stages
     .map((stage) => {
-      const name = escapeHtml(STAGE_LABELS[stage.stage_name] || stage.stage_name)
+      const name = escapeHtml(getAnalysisStageLabel(stage.stage_name))
       if (stage.opinion) {
         const color = signalColor(stage.opinion.signal)
         return `<tr>
           <td class="cell cell--strong">${name}</td>
-          <td class="cell"><span class="signal" style="color:${color}">${signalLabel(stage.opinion.signal)}</span></td>
-          <td class="cell">${confidence(stage.opinion.confidence)}</td>
+          <td class="cell"><span class="signal" style="color:${color}">${getAnalysisSignal(stage.opinion.signal).label}</span></td>
+          <td class="cell">${formatAnalysisConfidence(stage.opinion.confidence)}</td>
           <td class="cell">${escapeHtml(stage.opinion.reason || '—')}</td>
         </tr>`
       }
@@ -110,11 +96,11 @@ export function buildAgentReportHtml(report: AgentAnalyzeResponse): string {
 </head>
 <body>
   <h1>AI Agent 分析报告</h1>
-  <div class="subtitle">${escapeHtml(report.stock_name)} (${escapeHtml(report.stock_code)}) | ${escapeHtml(report.mode)}模式 | ${safeNumber(report.duration_s)}s</div>
+  <div class="subtitle">${escapeHtml(report.stock_name)} (${escapeHtml(report.stock_code)}) | ${escapeHtml(report.mode)}模式 | ${formatNumber(report.duration_s, 1)}s</div>
   <div class="signal-card">
     <div class="arrow" style="color:${color}">${arrow}</div>
-    <div class="label" style="color:${color}">${signalLabel(report.final_signal)}</div>
-    <div class="meta">置信度: ${confidence(report.final_confidence)}</div>
+    <div class="label" style="color:${color}">${getAnalysisSignal(report.final_signal).label}</div>
+    <div class="meta">置信度: ${formatAnalysisConfidence(report.final_confidence)}</div>
   </div>
   <h2>结论</h2>
   <div class="reason-box">${escapeHtml(report.final_reason || '无')}</div>

@@ -90,6 +90,7 @@ _nn = None
 _transformers = None
 _model = None
 _stock_model_class = None
+_STOCK_MODEL_PATH = Path(__file__).resolve().parents[3] / "models" / "llm" / "mg.py"
 
 
 def _get_torch():
@@ -132,9 +133,7 @@ def _get_stock_model_class():
     if _stock_model_class is not None:
         return _stock_model_class
 
-    mg_path = Path(__file__).resolve().parents[3] / "models" / "llm" / "mg.py"
-    if not mg_path.exists():
-        raise FileNotFoundError(f"未找到训练模型定义文件: {mg_path}")
+    mg_path = _STOCK_MODEL_PATH
 
     if str(mg_path.parent) not in sys.path:
         sys.path.insert(0, str(mg_path.parent))
@@ -539,6 +538,14 @@ class DLModelLoader:
 
         torch_module = None
         try:
+            if _stock_model_class is None and not _STOCK_MODEL_PATH.exists():
+                raise FileNotFoundError(f"未找到训练模型定义文件: {_STOCK_MODEL_PATH}")
+            model_path = os.path.join(settings.DL_MODEL_PATH, settings.DL_MODEL_NAME)
+            logger.info(f"加载模型权重: {model_path}")
+
+            if not os.path.exists(model_path):
+                raise FileNotFoundError(f"模型文件不存在: {model_path}")
+
             # 懒加载 torch
             torch_module, _ = _get_torch()
             torch = torch_module
@@ -579,12 +586,6 @@ class DLModelLoader:
             )
 
             # 加载权重
-            model_path = os.path.join(settings.DL_MODEL_PATH, settings.DL_MODEL_NAME)
-            logger.info(f"加载模型权重: {model_path}")
-
-            if not os.path.exists(model_path):
-                raise FileNotFoundError(f"模型文件不存在: {model_path}")
-
             runtime_model_path = f"{model_path}.runtime_heads.pth"
             load_path = (
                 runtime_model_path if os.path.exists(runtime_model_path) else model_path
@@ -726,10 +727,9 @@ class DLModelLoader:
             if self._scaler_y is not None:
                 self._scaler_y = None
 
-            torch, _ = _get_torch()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-                torch.cuda.synchronize()
+            if _torch is not None and _torch.cuda.is_available():
+                _torch.cuda.empty_cache()
+                _torch.cuda.synchronize()
 
             # 重置 StockLSTM_FinanceLlama 全局缓存
             global _stock_model_class

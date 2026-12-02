@@ -20,6 +20,7 @@ from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
+from app.agent_runtime.paper.account import DEFAULT_ACCOUNT_ID, load_account
 from app.agent_runtime.paper.contracts import RiskSettingsSnapshot
 from app.agent_runtime.paper.errors import (
     PaperLedgerBusy,
@@ -34,7 +35,6 @@ from app.domain.stock_codes import normalize_stock_code
 from app.models.paper_trading import PaperAccount, PaperOrder, PaperRiskSettings
 from app.services.market_data import naive_utc
 
-DEFAULT_ACCOUNT_ID = "default"
 MIN_STOP_LOSS_PCT = Decimal("0.0001")
 MAX_STOP_LOSS_PCT = Decimal("1.0000")
 #: Only activated orders rely on the current assumption.  ``approved`` is the
@@ -55,17 +55,6 @@ def _aware_utc(value: datetime) -> datetime:
     if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("risk-setting timestamps must be timezone-aware")
     return value.astimezone(timezone.utc)
-
-
-def _load_account(db: Session) -> PaperAccount:
-    account = (
-        db.query(PaperAccount)
-        .filter(PaperAccount.account_id == DEFAULT_ACCOUNT_ID)
-        .one_or_none()
-    )
-    if account is None:
-        raise PaperOrderNotExecutable("paper account is not initialized")
-    return account
 
 
 def _normalise_stop(stop_loss_pct: Decimal) -> Decimal:
@@ -93,7 +82,7 @@ def get_risk_settings(db: Session) -> RiskSettingsSnapshot:
     effective assumption.  A flat position never removes its row.
     """
     db.flush()
-    account = _load_account(db)
+    account = load_account(db)
     rows = (
         db.query(PaperRiskSettings)
         .filter(

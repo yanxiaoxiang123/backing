@@ -291,19 +291,3 @@ class BacktestExecutor:
         self.db.flush()
         self.db.refresh(strategy)
         return strategy
-
-    def _simulate_trades(
-        self, signal_data: pd.DataFrame, initial_capital: float
-    ) -> tuple[List[TradeRecord], float, List[PortfolioValue]]:
-        return simulate_daily(signal_data, initial_capital)
-
-    def _calculate_metrics(
-        self,
-        trades: List[TradeRecord],
-        initial_capital: float,
-        final_capital: float,
-        start_date: date,
-        end_date: date,
-        portfolio_values: List[PortfolioValue],
-    ) -> BacktestMetricsSummary:
-        return daily_metrics(trades, initial_capital, final_capital, portfolio_values)

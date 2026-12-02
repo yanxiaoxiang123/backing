@@ -49,3 +49,22 @@ DEFAULT_CONFIG = {
         # Example: "get_stock_data": "alpha_vantage",  # Override category default
     },
 }
+
+
+def build_minimax_astock_config() -> dict:
+    """Build the MiniMax A-stock preset used by the web UI and case runner."""
+    config = DEFAULT_CONFIG.copy()
+    config["llm_provider"] = "minimax"
+    config["deep_think_llm"] = "MiniMax-M2.7"
+    config["quick_think_llm"] = "MiniMax-M2.7-highspeed"
+    config["data_vendors"] = {
+        "core_stock_apis": "a_stock",
+        "technical_indicators": "a_stock",
+        "fundamental_data": "a_stock",
+        "news_data": "a_stock",
+        "signal_data": "a_stock",
+    }
+    config["max_debate_rounds"] = 1
+    config["max_risk_discuss_rounds"] = 1
+    config["output_language"] = "Chinese"
+    return config

@@ -103,7 +103,9 @@ def simulate_daily(
     trades, curve = [], []
     previous_signal, previous_volume = 0, 0.0
     bought_on = None
-    rows = dict(zip(dates, (row for _, row in data.iterrows()), strict=True))
+    row_indexes = {bar_date: index for index, bar_date in enumerate(dates)}
+    signals = data["signal"].array
+    suspended_flags = data["suspended"].array if "suspended" in data else None
     sessions = pd.to_datetime(session_dates).date if session_dates is not None else dates
     if (len(sessions) == 0 or pd.isna(sessions).any()
             or list(sessions) != sorted(set(sessions)) or not set(dates) <= set(sessions)):
@@ -113,8 +115,8 @@ def simulate_daily(
                                    list(sessions), dividend_tax_rate)
     for bar_date in sessions:
         cash, position, last_close = ledger.advance(bar_date, cash, position, last_close)
-        row = rows.get(bar_date)
-        if row is None:
+        index = row_indexes.get(bar_date)
+        if index is None:
             # A verified suspended session has a valuation mark, not an invented
             # price candle. Its pending order expires without execution.
             position_value = (position + ledger.pending_shares) * last_close
@@ -123,10 +125,10 @@ def simulate_daily(
             ledger.capture(bar_date, position, bought_on)
             previous_signal, previous_volume = 0, 0.0
             continue
-        opening, closing = float(row["open"]), float(row["close"])
+        opening, high, low, closing, volume = map(float, values[index])
+        suspended = suspended_flags is not None and bool(suspended_flags[index])
         # A zero-volume session cannot fill. Locked bars fail closed in both directions.
-        executable = (not bool(row.get("suspended", False)) and float(row["volume"]) > 0
-                      and float(row["high"]) > float(row["low"]))
+        executable = not suspended and volume > 0 and high > low
         capacity = int(previous_volume * costs.max_participation / costs.lot_size) * costs.lot_size
         if executable and previous_signal == 1 and position == 0 and ledger.pending_shares == 0:
             price = round(opening * (1 + costs.slippage_rate), 4)
@@ -152,10 +154,9 @@ def simulate_daily(
         curve.append(PortfolioValue(bar_date, cash + position_value + ledger.receivable, cash,
                                     position_value, position, ledger.receivable, ledger.pending_shares))
         ledger.capture(bar_date, position, bought_on)
-        signal = row["signal"]
-        suspended = bool(row.get("suspended", False))
+        signal = signals[index]
         previous_signal = 0 if suspended or pd.isna(signal) else int(signal)
-        previous_volume = 0.0 if suspended else float(row["volume"])
+        previous_volume = 0.0 if suspended else volume
         last_close = closing
     if action_ledger is not None:
         action_ledger.extend(ledger.income)

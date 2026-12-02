@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy.orm import sessionmaker
 
 from app.agent_runtime.paper.errors import (
+    PaperOrderNotExecutable,
     PaperRiskSettingsConflict,
     PaperRiskSettingsInvalid,
     PaperRiskSettingsLocked,
@@ -251,6 +252,12 @@ def test_concurrent_same_version_save_has_one_winner(paper_db):
 
 def test_unknown_actor_and_missing_account_are_rejected(paper_db):
     db = paper_db
+    with pytest.raises(PaperOrderNotExecutable) as exc:
+        get_risk_settings(db)
+    assert exc.value.status_code == 409
+    assert exc.value.error_code == "paper_order_not_executable"
+    assert exc.value.detail == "paper account is not initialized"
+
     with pytest.raises(PaperRiskSettingsInvalid):
         save_risk_setting(
             db, CODE, Decimal("0.05"), expected_version=0, actor="", now=NOW

@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.agent_runtime.paper.account import DEFAULT_ACCOUNT_ID, load_account
 from app.agent_runtime.paper.contracts import (
     AccountFacts,
     HoldingFacts,
@@ -50,7 +51,6 @@ from app.models.paper_trading import (
 )
 from app.services.market_data import naive_utc
 
-DEFAULT_ACCOUNT_ID = "default"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 #: Cash replay differences up to one cent are tolerated; anything larger fails.
 CASH_TOLERANCE = Decimal("0.0100")
@@ -86,17 +86,6 @@ def _aware_utc(value: datetime) -> datetime:
 
 def _shanghai_date(value: datetime) -> date:
     return _aware_utc(value).astimezone(SHANGHAI).date()
-
-
-def _load_account(db: Session) -> PaperAccount:
-    account = (
-        db.query(PaperAccount)
-        .filter(PaperAccount.account_id == DEFAULT_ACCOUNT_ID)
-        .one_or_none()
-    )
-    if account is None:
-        raise PaperOrderNotExecutable("paper account is not initialized")
-    return account
 
 
 def _next_order_event_seq(db: Session, order_id: str) -> int:
@@ -139,7 +128,7 @@ def next_ledger_seq(db: Session) -> int:
     matching on the same day, so its lower sequence replays before that day's
     fills.
     """
-    return _next_ledger_seq(db, _load_account(db))
+    return _next_ledger_seq(db, load_account(db))
 
 
 def _bought_today(db: Session, stock_code: str, now: datetime) -> int:
@@ -234,7 +223,7 @@ def _receivable_from_events(db: Session) -> Decimal:
 def read_account_facts(db: Session, *, now: datetime) -> AccountFacts:
     """Read the current materialized account facts (no writes, no commits)."""
     _aware_utc(now)
-    account = _load_account(db)
+    account = load_account(db)
 
     listed_positions: dict[str, HoldingFacts] = {}
     pending_positions: dict[str, int] = {}
@@ -346,7 +335,7 @@ def reserve_order(
     """
     _aware_utc(now)
     db.flush()
-    account = _load_account(db)
+    account = load_account(db)
     if order.execution_mode != "intraday_snapshot":
         raise PaperOrderNotExecutable(
             "reservation primitives require an intraday_snapshot order"
@@ -438,7 +427,7 @@ def release_reservation(
     )
     if reservation is None or reservation.status == "released":
         return
-    account = _load_account(db)
+    account = load_account(db)
     reservation.status = "released"
     reservation.released_at = naive_utc(now)
     db.add(
@@ -545,7 +534,7 @@ def record_fill(
             "fill price is below the sell limit price"
         )
     db.flush()
-    account = _load_account(db)
+    account = load_account(db)
     quantity = int(order.quantity or 0)
     if quantity <= 0:
         raise PaperOrderNotExecutable("order quantity must be positive")

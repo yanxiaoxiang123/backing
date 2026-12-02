@@ -1,4 +1,5 @@
 import { Prose } from '../Prose'
+import { getAnalysisSignal } from '../../utils/analysisDisplay'
 import { formatNumber, isFiniteNumber, numberTone } from '../../utils/dataFormat'
 import type { ReactNode } from 'react'
 import { Alert, Button, Empty, Progress, Skeleton, Tag } from 'antd'
@@ -215,7 +216,6 @@ export function ResearchResultCard({
   metadata?: ReactNode
   actions?: ReactNode
 }) {
-  const signalLabel = signal === 'buy' ? '买入' : signal === 'sell' ? '卖出' : '持有'
   const signalTone = signal === 'buy' ? 'buy' : signal === 'sell' ? 'sell' : 'neutral'
   return (
     <article className={`research-result-card research-result-card--${signalTone}`}>
@@ -230,7 +230,7 @@ export function ResearchResultCard({
       <div className="research-result-card__signal">
         {signal ? (
           <Tag className={`research-signal-tag research-signal-tag--${signalTone}`}>
-            {signalLabel}
+            {getAnalysisSignal(signal).label}
           </Tag>
         ) : null}
         {confidence != null ? (

@@ -92,17 +92,9 @@ const navGroups: Array<{ label: string; items: NavItem[] }> = [
 ]
 
 const pageTitles: Record<string, string> = {
-  '/': '仪表盘',
-  '/stocks': '股票管理',
-  '/watchlist': '自选股',
-  '/screener': '股票筛选',
-  '/strategies': '策略研究',
-  '/portfolio': '组合研究',
-  '/paper': '模拟盘',
-  '/dl-prediction': 'DL 预测',
-  '/history': '回测历史',
-  '/agent': '分析报告',
-  '/workspace': 'Agent 工作台',
+  ...Object.fromEntries(
+    navGroups.flatMap(({ items }) => items.map(({ key, label }) => [key, label])),
+  ),
   '/login': '登录',
 }
 

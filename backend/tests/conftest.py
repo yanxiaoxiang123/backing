@@ -1,11 +1,15 @@
 import sys
+from collections.abc import Callable
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from fastapi import APIRouter, FastAPI
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -26,6 +30,38 @@ class PaperClock:
             raise ValueError("paper clock requires an aware datetime")
         self._now = value
         return self._now
+
+
+@pytest.fixture()
+def router_client() -> Callable[[APIRouter], TestClient]:
+    """Build a client for one v1 router with a fresh database and test identity."""
+    from app.auth import get_current_api_key
+    from app.config import Base, get_db
+
+    def make_client(router: APIRouter) -> TestClient:
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,  # Share the in-memory database across request threads.
+        )
+        Base.metadata.create_all(bind=engine)
+        session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+
+        app = FastAPI()
+        app.include_router(router, prefix="/api/v1")
+
+        def override_db():
+            with session_factory() as db:
+                yield db
+
+        async def fake_key():
+            return "test-key"
+
+        app.dependency_overrides[get_db] = override_db
+        app.dependency_overrides[get_current_api_key] = fake_key
+        return TestClient(app)
+
+    return make_client
 
 
 @pytest.fixture()

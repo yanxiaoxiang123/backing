@@ -1,6 +1,7 @@
 """AI key settings must persist without disclosing credentials."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from dotenv import dotenv_values
@@ -190,3 +191,35 @@ def test_chat_turn_uses_updated_key_without_restarting(client, monkeypatch):
     outcome = runtime.run_turn("thread", "你好", turn_id=1, emit=lambda _: None)
     assert outcome.status == "completed"
     assert used_keys == ["rotated-ai-key"]
+
+
+def test_legacy_clients_read_active_proxy_settings_independently(monkeypatch):
+    import app.config as app_config
+    from app.agent.llm_adapter import get_proxy_dict as llm_proxy_dict
+    from app.agent.tools.search import TavilySearchTool, get_proxy_dict as search_proxy_dict
+
+    for proxy_dict in (llm_proxy_dict, search_proxy_dict):
+        monkeypatch.setattr(app_config, "settings", SimpleNamespace(USE_PROXY=False))
+        assert proxy_dict() is None
+
+        for overrides in ({"PROXY_HOST": "localhost"}, {"PROXY_PORT": 8080}):
+            monkeypatch.setattr(
+                app_config, "settings", SimpleNamespace(USE_PROXY=True, **overrides)
+            )
+            with pytest.raises(ValueError) as exc:
+                proxy_dict()
+            assert str(exc.value) == (
+                "USE_PROXY is enabled but PROXY_HOST or PROXY_PORT is not set in configuration"
+            )
+
+    monkeypatch.setattr(
+        app_config,
+        "settings",
+        SimpleNamespace(USE_PROXY=True, PROXY_HOST="localhost", PROXY_PORT=8080),
+    )
+    llm = LLMToolAdapter(api_key="test-llm-key")
+    search = TavilySearchTool(api_key="test-search-key")
+    expected = {"http": "http://localhost:8080", "https": "http://localhost:8080"}
+    assert llm.proxies == search.proxies == expected
+    llm.proxies["http"] = "http://localhost:9000"
+    assert search.proxies == llm_proxy_dict() == search_proxy_dict() == expected

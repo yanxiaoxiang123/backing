@@ -35,6 +35,8 @@ from typing import Callable, Mapping, TypeVar
 from sqlalchemy.orm import Session
 
 from app.agent_runtime.paper import ledger as paper_ledger
+from app.agent_runtime.paper.account import DEFAULT_ACCOUNT_ID as DEFAULT_ACCOUNT_ID
+from app.agent_runtime.paper.account import load_account
 from app.agent_runtime.paper.contracts import (
     AccountFacts,
     ExecutionFacts,
@@ -52,7 +54,6 @@ from app.agent_runtime.paper.intraday_rules import match_snapshot
 from app.agent_runtime.paper.ledger import read_account_facts, release_reservation
 from app.agent_runtime.paper.locking import PaperLockBusy, paper_mutation_lock
 from app.agent_runtime.paper.orders import (
-    DEFAULT_ACCOUNT_ID,
     _append_event,
     _order_intent,
     _write_risk_check,
@@ -61,7 +62,6 @@ from app.agent_runtime.paper.risk_settings import get_risk_settings
 from app.config import settings as app_settings
 from app.models.agent_runtime import ApprovalRecord
 from app.models.paper_trading import (
-    PaperAccount,
     PaperOrder,
     PaperOrderAuthorization,
 )
@@ -185,17 +185,6 @@ def _run(db: Session, action: Callable[[], _T]) -> _T:
     return value
 
 
-def _load_account(db: Session) -> PaperAccount:
-    account = (
-        db.query(PaperAccount)
-        .filter(PaperAccount.account_id == DEFAULT_ACCOUNT_ID)
-        .one_or_none()
-    )
-    if account is None:
-        raise PaperOrderNotExecutable("paper account is not initialized")
-    return account
-
-
 def _ensure_facts_age(facts: ExecutionFacts, now: datetime) -> str | None:
     observed = facts.observed_at
     if observed is None:
@@ -313,7 +302,7 @@ def _record_risk_block(
 ) -> None:
     """Engine-status alert: visible in health/summary without a schema change."""
 
-    account = _load_account(db)
+    account = load_account(db)
     status = dict(account.engine_status_json or {})
     entry = {
         "order_id": order.order_id,
@@ -518,7 +507,7 @@ def _cycle_locked(
     now: datetime,
 ) -> MatchingCycleSummary:
     tally = _Tally()
-    account = _load_account(db)
+    account = load_account(db)
     if account.execution_mode != "intraday_snapshot":
         raise PaperModeConflict(
             "account execution mode is not intraday_snapshot; use the daily cycle"
