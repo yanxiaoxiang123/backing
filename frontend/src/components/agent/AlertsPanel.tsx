@@ -1,7 +1,7 @@
-import { useEffect, useRef } from 'react'
-import { Alert, Button, Empty, List, Space, Skeleton, Tag } from 'antd'
+import { useEffect, useRef, useState } from 'react'
+import { Alert, Button, Checkbox, Empty, List, Space, Skeleton, Tag } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { getAlerts, markAlertRead } from '../../services/agentRuns'
+import { checkPaperAlerts, getAlerts, markAlertRead } from '../../services/agentRuns'
 
 export interface AlertItem {
   id: number
@@ -22,8 +22,15 @@ const SEVERITY_COLOR: Record<string, string> = {
 }
 const ALERTS_KEY = ['system', 'alerts'] as const
 
-export function AlertsPanel({ selectedAlertId }: { selectedAlertId?: number | null }) {
+export function AlertsPanel({
+  selectedAlertId,
+  showUnreadFilter = false,
+}: {
+  selectedAlertId?: number | null
+  showUnreadFilter?: boolean
+}) {
   const queryClient = useQueryClient()
+  const [unreadOnly, setUnreadOnly] = useState(false)
   const selectedRef = useRef<HTMLDivElement>(null)
   const query = useQuery({
     queryKey: ALERTS_KEY,
@@ -31,8 +38,14 @@ export function AlertsPanel({ selectedAlertId }: { selectedAlertId?: number | nu
     staleTime: 60_000,
     retry: false,
   })
-  const alerts: AlertItem[] = query.data?.alerts ?? []
+  const recentAlerts: AlertItem[] = query.data?.alerts ?? []
+  const unread = recentAlerts.filter((alert) => !alert.is_read)
+  const alerts = unreadOnly ? unread : recentAlerts
   const hasSelected = alerts.some((alert) => alert.id === selectedAlertId)
+  const checkAlerts = useMutation({
+    mutationFn: checkPaperAlerts,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ALERTS_KEY }),
+  })
   const markRead = useMutation({
     mutationFn: markAlertRead,
     onSuccess: (_data, id) => {
@@ -65,14 +78,37 @@ export function AlertsPanel({ selectedAlertId }: { selectedAlertId?: number | nu
 
   return (
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-      <Button
-        size="small"
-        loading={query.isFetching}
-        onClick={() => void query.refetch()}
-        aria-label="刷新告警"
-      >
-        刷新告警
-      </Button>
+      <Space wrap>
+        {showUnreadFilter && (
+          <Checkbox
+            checked={unreadOnly}
+            onChange={(event) => setUnreadOnly(event.target.checked)}
+          >
+            仅看未读{query.data ? `（最近告警中 ${unread.length} 条）` : ''}
+          </Checkbox>
+        )}
+        <Button
+          size="small"
+          loading={query.isFetching}
+          onClick={() => void query.refetch()}
+          aria-label="刷新告警"
+        >
+          刷新告警
+        </Button>
+        {showUnreadFilter && (
+          <Button
+            size="small"
+            loading={checkAlerts.isPending}
+            onClick={() => checkAlerts.mutate()}
+          >
+            检查风险
+          </Button>
+        )}
+      </Space>
+      {checkAlerts.isError && <Alert type="error" message="风险检查失败，请重试。" />}
+      {checkAlerts.isSuccess && (
+        <Alert type="info" message={`本次检查新增 ${checkAlerts.data} 条告警`} />
+      )}
       {query.isError ? (
         <Alert
           type="error"
@@ -156,7 +192,7 @@ export function AlertsPanel({ selectedAlertId }: { selectedAlertId?: number | nu
           )}
         />
       ) : !query.isError ? (
-        <Empty description="暂无告警" />
+        <Empty description={unreadOnly ? '最近告警中没有未读记录' : '暂无告警'} />
       ) : null}
     </Space>
   )

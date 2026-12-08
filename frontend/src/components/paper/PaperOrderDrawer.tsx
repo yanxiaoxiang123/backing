@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import {
   Alert,
   Button,
@@ -22,6 +22,8 @@ import type {
   PreviewView,
 } from '../../types/paper'
 import { normalizeStockCode } from '../../utils/stockIdentity'
+import StockSearch from '../StockSearch'
+import { PaperBuyQuoteDetails } from './PaperBuyQuoteDetails'
 import { formatPaperMoney } from './formatMoney'
 import { RiskSettingsEditor } from './RiskSettingsEditor'
 
@@ -91,6 +93,17 @@ function buildOrderIntent(
     limit_price: priceText,
     execution_mode: 'intraday_snapshot',
   }
+}
+
+function formatOrderNotional(intent: OrderIntent | null): string {
+  if (!intent) return '—'
+  const [whole, fraction = ''] = intent.limit_price.split('.')
+  const product = (BigInt(whole + fraction) * BigInt(intent.quantity)).toString()
+  if (!fraction) return formatPaperMoney(product)
+  const padded = product.padStart(fraction.length + 1, '0')
+  return formatPaperMoney(
+    `${padded.slice(0, -fraction.length)}.${padded.slice(-fraction.length)}`,
+  )
 }
 
 function paperErrorCode(error: unknown): string | undefined {
@@ -204,6 +217,7 @@ export function PaperOrderDrawer({
   onCompleted,
   matchingModel,
   taxDisclosure,
+  availableCash,
 }: {
   open: boolean
   stockCode?: string
@@ -214,6 +228,8 @@ export function PaperOrderDrawer({
   matchingModel?: string | null
   /** Server-reported tax disclosure (`summary.tax_disclosure`). */
   taxDisclosure?: string | null
+  /** Pass the page's existing summary where available; other entries load it on open. */
+  availableCash?: string | null
 }) {
   const queryClient = useQueryClient()
   const settingsQuery = useQuery({
@@ -222,7 +238,9 @@ export function PaperOrderDrawer({
     enabled: open,
   })
 
+  const stockInputId = useId()
   const [code, setCode] = useState(stockCode ?? '')
+  const [stockName, setStockName] = useState('')
   const [orderSide, setOrderSide] = useState<PaperOrderSide>(side ?? 'buy')
   const [quantity, setQuantity] = useState('')
   const [limitPrice, setLimitPrice] = useState('')
@@ -240,15 +258,48 @@ export function PaperOrderDrawer({
   // Monotonic token for preview requests.  Any edit, parent prop change or
   // reset invalidates responses that were already in flight.
   const previewGenerationRef = useRef(0)
+  const priceEntryRef = useRef<{ code: string; source: 'empty' | 'auto' | 'manual' }>({
+    code: normalizeStockCode(stockCode) ?? '',
+    source: 'empty',
+  })
+
+  const selectedCode = normalizeStockCode(code)
+  const isBuy = orderSide === 'buy'
+  const summaryQuery = useQuery({
+    queryKey: paperKeys.summary(),
+    queryFn: () => paperApi.getSummary(),
+    enabled: open && isBuy && availableCash === undefined,
+    staleTime: 3000,
+  })
+  const buyQuoteQuery = useQuery({
+    queryKey: paperKeys.buyQuote(selectedCode ?? ''),
+    queryFn: ({ signal }) => paperApi.getBuyQuote(selectedCode!, signal),
+    enabled: open && isBuy && selectedCode != null,
+    retry: false,
+    refetchInterval: open && isBuy && selectedCode ? 5000 : false,
+    refetchIntervalInBackground: false,
+  })
+  const buyQuote =
+    buyQuoteQuery.data?.stock_code === selectedCode ? buyQuoteQuery.data : undefined
+  const buyQuoteExpiry = Date.parse(buyQuote?.usable_until ?? '')
+  const usableBuyPrice =
+    !buyQuoteQuery.isError && !buyQuote?.reason && buyQuoteExpiry > Date.now()
+      ? (buyQuote?.last_price ?? null)
+      : null
 
   useEffect(() => {
     previewGenerationRef.current += 1
     previewInFlightRef.current = false
     setPreviewing(false)
     setCode(stockCode ?? '')
+    setStockName('')
     setOrderSide(side ?? 'buy')
     setQuantity('')
     setLimitPrice('')
+    priceEntryRef.current = {
+      code: normalizeStockCode(stockCode) ?? '',
+      source: 'empty',
+    }
     setPreview(null)
     setPreviewIntent(null)
     setError('')
@@ -259,10 +310,25 @@ export function PaperOrderDrawer({
   }, [open, stockCode, side])
 
   useEffect(() => {
-    if (!preview) return undefined
+    const entry = priceEntryRef.current
+    if (
+      open &&
+      isBuy &&
+      selectedCode === entry.code &&
+      entry.source === 'empty' &&
+      usableBuyPrice
+    ) {
+      // Seed once per selection. Live price updates never rewrite the limit.
+      entry.source = 'auto'
+      setLimitPrice(usableBuyPrice)
+    }
+  }, [open, isBuy, selectedCode, usableBuyPrice])
+
+  useEffect(() => {
+    if (!preview && !(open && isBuy && usableBuyPrice)) return undefined
     const timer = window.setInterval(() => setClock(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [preview])
+  }, [preview, open, isBuy, usableBuyPrice])
 
   const previewRisk = (preview?.risk ?? {}) as PreviewRisk
   const normalizedCode = normalizeStockCode(code) ?? code.trim()
@@ -397,8 +463,13 @@ export function PaperOrderDrawer({
   }
 
   const fillCurrentPrice = () => {
-    const lastPrice = previewRisk.quote?.last_price
+    const lastPrice = isBuy
+      ? buyQuoteExpiry > Date.now()
+        ? usableBuyPrice
+        : null
+      : previewRisk.quote?.last_price
     if (!lastPrice) return
+    priceEntryRef.current.source = 'manual'
     setLimitPrice(String(lastPrice))
     // Filling a price changes the economic intent; it must be previewed again.
     discardPreview(false)
@@ -424,21 +495,73 @@ export function PaperOrderDrawer({
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
         <div aria-label="委托参数">
           <Typography.Text strong>委托参数</Typography.Text>
-          <label style={{ display: 'block', marginTop: 8 }}>
-            <span className="paper-editor-label">证券代码</span>
-            <Input
-              aria-label="证券代码"
-              value={code}
-              onChange={(event) => changeField(() => setCode(event.target.value))}
-              placeholder="如 sh.600000"
-            />
-          </label>
+          {isBuy ? (
+            <div style={{ marginTop: 8 }}>
+              <label htmlFor={stockInputId} className="paper-editor-label">
+                证券代码
+              </label>
+              <StockSearch
+                id={stockInputId}
+                allowClear
+                value={selectedCode ?? undefined}
+                onChange={(nextCode, option) => {
+                  const next = normalizeStockCode(nextCode) ?? ''
+                  if (next === selectedCode) return
+                  changeField(() => {
+                    priceEntryRef.current = { code: next, source: 'empty' }
+                    setCode(next)
+                    setStockName(next ? option.name : '')
+                    setLimitPrice('')
+                    setQuantity('')
+                  })
+                }}
+              />
+              {selectedCode && (
+                <PaperBuyQuoteDetails
+                  code={selectedCode}
+                  name={buyQuote?.stock_name || stockName || null}
+                  quote={buyQuote}
+                  live={usableBuyPrice != null}
+                  loading={buyQuoteQuery.isFetching}
+                  failed={buyQuoteQuery.isError}
+                  onRetry={() => void buyQuoteQuery.refetch()}
+                />
+              )}
+            </div>
+          ) : (
+            <label style={{ display: 'block', marginTop: 8 }}>
+              <span className="paper-editor-label">证券代码</span>
+              <Input
+                aria-label="证券代码"
+                value={code}
+                onChange={(event) =>
+                  changeField(() => {
+                    const next = event.target.value
+                    setCode(next)
+                    setStockName('')
+                    priceEntryRef.current = {
+                      code: normalizeStockCode(next) ?? '',
+                      source: limitPrice ? 'manual' : 'empty',
+                    }
+                  })
+                }
+                placeholder="如 sh.600000"
+              />
+            </label>
+          )}
           <div style={{ marginTop: 8 }}>
             <Typography.Text>方向</Typography.Text>
             <Radio.Group
               value={orderSide}
               onChange={(event) =>
-                changeField(() => setOrderSide(event.target.value as PaperOrderSide))
+                changeField(() => {
+                  const next = event.target.value as PaperOrderSide
+                  if (next === 'sell' && priceEntryRef.current.source === 'auto') {
+                    setLimitPrice('')
+                    priceEntryRef.current.source = 'empty'
+                  }
+                  setOrderSide(next)
+                })
               }
               style={{ display: 'block', marginTop: 4 }}
             >
@@ -469,14 +592,33 @@ export function PaperOrderDrawer({
               aria-label="限价（元）"
               style={{ width: '100%' }}
               onChange={(value) =>
-                changeField(() => setLimitPrice(value == null ? '' : String(value)))
+                changeField(() => {
+                  priceEntryRef.current.source = 'manual'
+                  setLimitPrice(value == null ? '' : String(value))
+                })
               }
             />
           </label>
+          {isBuy && (
+            <dl className="paper-buy-totals">
+              <div>
+                <dt>可用资金（元）</dt>
+                <dd>
+                  {formatPaperMoney(
+                    availableCash ?? summaryQuery.data?.available_cash ?? null,
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt>预计买入金额（元）</dt>
+                <dd>{formatOrderNotional(currentIntent)}</dd>
+              </div>
+            </dl>
+          )}
           <Space style={{ marginTop: 8 }} wrap>
             <Button
               onClick={fillCurrentPrice}
-              disabled={!previewRisk.quote?.last_price}
+              disabled={isBuy ? usableBuyPrice == null : !previewRisk.quote?.last_price}
             >
               填入当前价
             </Button>
@@ -490,7 +632,9 @@ export function PaperOrderDrawer({
             </Button>
           </Space>
           <Typography.Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
-            “填入当前价”只填写限价，不提交委托；成交仍是限价单。
+            {isBuy
+              ? '行情刷新不改已填限价。预计金额不含费用，预检和确认仍需手动操作。'
+              : '“填入当前价”只填写限价，不提交委托；成交仍是限价单。'}
           </Typography.Text>
         </div>
 

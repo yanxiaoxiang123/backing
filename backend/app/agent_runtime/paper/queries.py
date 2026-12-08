@@ -55,6 +55,7 @@ from app.domain.paper import (
     PaperRecordPage,
     PaperSummaryView,
 )
+from app.models.models import Stock
 from app.models.paper_trading import (
     PaperAccount,
     PaperCashEvent,
@@ -131,7 +132,18 @@ def _rate(value: Decimal) -> Decimal:
 # ---------------------------------------------------------------------------
 
 
-def _position_view(position) -> PaperPositionView:
+def _position_views(db: Session, valuation) -> list[PaperPositionView]:
+    codes = [position.stock_code for position in valuation.positions]
+    if not codes:
+        return []
+    names = dict(db.query(Stock.code, Stock.name).filter(Stock.code.in_(codes)).all())
+    return [
+        _position_view(position, names.get(position.stock_code), valuation.total_equity)
+        for position in valuation.positions
+    ]
+
+
+def _position_view(position, name: str | None, total_equity: Decimal | None) -> PaperPositionView:
     basis = position.basis
     return PaperPositionView(
         stock_code=position.stock_code,
@@ -150,6 +162,17 @@ def _position_view(position) -> PaperPositionView:
             None if basis.price is not None else basis.reason
         ),
         stop_loss_pct=position.stop_loss_pct,
+        stock_name=name,
+        unrealized_return=(
+            _rate(position.gross_unrealized_pnl / position.total_cost)
+            if position.gross_unrealized_pnl is not None and position.total_cost > 0
+            else None
+        ),
+        equity_weight=(
+            _rate(position.market_value / total_equity)
+            if position.market_value is not None and total_equity is not None and total_equity > 0
+            else None
+        ),
     )
 
 
@@ -230,7 +253,7 @@ def _position_pnl(valuation) -> Decimal | None:
 def get_paper_positions(db: Session, *, now: datetime) -> list[PaperPositionView]:
     at = _aware_utc(now)
     valuation, _health, _settings = _valuation_for(db, now=at)
-    return [_position_view(position) for position in valuation.positions]
+    return _position_views(db, valuation)
 
 
 def get_paper_summary(db: Session, *, now: datetime) -> PaperSummaryView:
@@ -275,9 +298,7 @@ def get_paper_summary(db: Session, *, now: datetime) -> PaperSummaryView:
         position_pnl=_position_pnl(valuation),
         cumulative_fees=valuation.cumulative_fees,
         dividend_income=valuation.dividend_income,
-        positions=[
-            _position_view(position) for position in valuation.positions
-        ],
+        positions=_position_views(db, valuation),
         complete=valuation.complete,
         valuation_at=valuation.valuation_at,
         missing_reason=(
@@ -393,7 +414,7 @@ def _free_observation_time(
 def record_equity_snapshot(
     db: Session,
     *,
-    facts: ExecutionFacts,
+    facts: ExecutionFacts | None,
     kind: Literal["intraday", "close"],
     now: datetime,
 ) -> EquityPointView:
@@ -405,8 +426,8 @@ def record_equity_snapshot(
     preserving every previously recorded point.
     """
 
-    if not isinstance(facts, ExecutionFacts):
-        raise TypeError("facts must be ExecutionFacts")
+    if not isinstance(facts, ExecutionFacts) and not (facts is None and kind == "close"):
+        raise TypeError("facts must be ExecutionFacts (only close permits None)")
     if kind not in ("intraday", "close"):
         raise ValueError(f"unsupported equity kind: {kind!r}")
     at = _aware_utc(now)
@@ -418,7 +439,7 @@ def record_equity_snapshot(
         now=at,
         kind=kind,
         blockers=health.accounting_blockers,
-        quotes=facts.quotes,
+        quotes=facts.quotes if facts else None,
         stops=settings.stops,
     )
     version = valuation_version(valuation)
@@ -544,6 +565,8 @@ def _filter_fingerprint(filters: PaperRecordFilters) -> str:
         "date_to": filters.date_to.isoformat() if filters.date_to else None,
         "order_id": filters.order_id,
     }
+    if filters.stock_code is not None:
+        payload["stock_code"] = filters.stock_code
     canonical = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
@@ -715,6 +738,8 @@ def _corporate_record(row: PaperCorporateEntitlement) -> dict[str, Any]:
 
 def _order_query(db: Session, filters: PaperRecordFilters):
     query = db.query(PaperOrder)
+    if filters.stock_code:
+        query = query.filter(PaperOrder.stock_code == filters.stock_code)
     if filters.source:
         query = query.filter(PaperOrder.source == filters.source)
     if filters.mode:
@@ -773,6 +798,8 @@ def _records_for_kind(
         query = db.query(PaperFill, PaperOrder).join(
             PaperOrder, PaperOrder.order_id == PaperFill.order_id
         )
+        if filters.stock_code:
+            query = query.filter(PaperOrder.stock_code == filters.stock_code)
         if filters.source:
             query = query.filter(PaperOrder.source == filters.source)
         if filters.mode:

@@ -90,6 +90,49 @@ def api(paper_db, monkeypatch):
     return TestClient(app)
 
 
+@pytest.mark.parametrize(
+    ("market_at", "cache_stale", "expected"),
+    [
+        (NOW - timedelta(seconds=3), False, None),
+        (NOW - timedelta(seconds=30), False, "quote_age_out_of_bounds"),
+        (NOW - timedelta(seconds=3), True, "quote_not_fresh"),
+        (NOW - timedelta(days=1), False, "quote_market_date_mismatch"),
+    ],
+)
+def test_buy_quote_never_creates_orders_or_authorizes_old_prices(
+    paper_db, api, monkeypatch, market_at, cache_stale, expected
+):
+    from app.services.realtime_service import FetchResult
+
+    _install_now(monkeypatch)
+    monkeypatch.setattr(
+        "app.agent_runtime.paper.evidence.realtime_service.fetch_quotes",
+        lambda codes: FetchResult(
+            status="ok", provider="tencent", stale=cache_stale,
+            data=[{"symbol": CODE, "name": "浦发银行", "execution": {
+                "last_price": "10.25", "previous_close": "10", "volume_lots": "100",
+                "market_at": market_at.isoformat(),
+            }}],
+        ),
+    )
+    url = "/api/v1/paper/quote?stock_code=600000"
+    assert api.get(url).status_code == 401
+    _login(api)
+    response = api.get(url)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["stock_code"] == CODE
+    assert result["reason"] == expected
+    assert (result["usable_until"] is not None) == (expected is None)
+    if not cache_stale:
+        assert result["last_price"] == "10.2500"
+        assert result["change_percent"] == "2.5000"
+        assert result["stock_name"] == "浦发银行"
+    assert paper_db.query(PaperAccount).count() == 0
+    assert paper_db.query(PaperOrder).count() == 0
+    assert paper_db.query(PaperOrderAuthorization).count() == 0
+
+
 def _seed_account(db, *, cash="1000000.0000", mode="intraday_snapshot"):
     db.add(
         PaperAccount(

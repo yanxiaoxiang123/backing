@@ -1,11 +1,18 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
+import { decideApproval, listApprovals } from '../../services/agentRuns'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { PaperRecords, type PaperRecordTab } from './PaperRecords'
 import { invalidatePaperState, paperApi } from '../../services/paper'
 import { paperKeys } from '../../services/queryKeys'
 import type { OrderView, PaperPositionView } from '../../types/paper'
+
+vi.mock('../../services/agentRuns', () => ({
+  listApprovals: vi.fn(),
+  decideApproval: vi.fn(),
+}))
 
 vi.mock('../../services/paper', () => ({
   paperApi: {
@@ -45,7 +52,9 @@ function renderRecords(
   })
   const ui = (isActive: boolean) => (
     <QueryClientProvider client={client}>
-      <PaperRecords kind={kind} active={isActive} />
+      <MemoryRouter>
+        <PaperRecords kind={kind} active={isActive} />
+      </MemoryRouter>
     </QueryClientProvider>
   )
   const view = render(ui(active))
@@ -316,6 +325,57 @@ describe('PaperRecords query failures', () => {
 
     // Cancelling an unapproved order makes its approval unusable server-side.
     expect(paperApi.cancelOrder).toHaveBeenCalledWith('pending-1')
+  })
+
+  it('only submits an approval after explicitly choosing a decision for the linked order', async () => {
+    const user = userEvent.setup()
+    vi.mocked(paperApi.getOrders).mockResolvedValue({
+      orders: [
+        orderRow({
+          run_id: 'run-1',
+          approval_id: 42,
+          status: 'pending_approval',
+          source: 'agent',
+        }),
+      ],
+      next_cursor: null,
+    })
+    vi.mocked(listApprovals).mockResolvedValue([
+      {
+        id: 42,
+        action: '买入',
+        summary: '冲高前的小仓位提议',
+        order_id: 'order-a',
+        status: 'pending',
+      },
+    ])
+    vi.mocked(decideApproval).mockResolvedValue({ status: 'rejected' })
+    renderRecords('orders')
+    await user.click(await screen.findByRole('button', { name: '查看审批' }))
+    expect(await screen.findByText('冲高前的小仓位提议')).toBeInTheDocument()
+    expect(decideApproval).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: '拒绝' }))
+    expect(decideApproval).toHaveBeenCalledWith(
+      'run-1',
+      42,
+      'rejected',
+      expect.any(QueryClient),
+    )
+    expect(await screen.findByText('已拒绝')).toBeInTheDocument()
+  })
+
+  it('sends stock filters to the server without reusing the previous cursor', async () => {
+    const user = userEvent.setup()
+    renderRecords('orders')
+    await user.type(screen.getByLabelText('证券代码'), '600000')
+    await user.click(screen.getByRole('button', { name: /^筛\s*选$/ }))
+    await waitFor(() =>
+      expect(paperApi.getOrders).toHaveBeenLastCalledWith({
+        stock_code: 'sh.600000',
+        order_id: undefined,
+        limit: 50,
+      }),
+    )
   })
 
   it('test_inactive_orders_pane_does_not_fetch_until_selected', async () => {

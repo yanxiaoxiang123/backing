@@ -269,6 +269,11 @@ export async function getAlerts(): Promise<{ alerts: AlertItem[] }> {
   return resp.data
 }
 
+export async function checkPaperAlerts(): Promise<number> {
+  const response = await api.post<{ created: { id: number }[] }>('/paper/alerts/check')
+  return response.data.created.length
+}
+
 export async function markAlertRead(alertId: number): Promise<void> {
   await api.post(`/paper/alerts/${alertId}/read`)
 }

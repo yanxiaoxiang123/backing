@@ -149,6 +149,8 @@ class PaperSoakRunner:
         )
         if outcome.get("mode") == "intraday_snapshot":
             self._record_equity(db, captured.get("facts"))
+        elif outcome.get("mode") == "daily_open" and not outcome.get("error"):
+            self._record_equity(db, None, closes_only=True)
         if recover:
             self._recovered = True
             # Recovery itself starts a new baseline generation; adopt it so
@@ -158,14 +160,14 @@ class PaperSoakRunner:
         self.last_mode = outcome.get("mode")
         return outcome
 
-    def _record_equity(self, db, facts: Any) -> None:
+    def _record_equity(self, db, facts: Any, *, closes_only: bool = False) -> None:
         """Best-effort five-minute observation; never breaks the engine loop.
 
         The close point is used from 15:00 Shanghai onward and can only be
         complete when the verifiable same-day daily close already exists.
         """
 
-        if facts is None:
+        if facts is None and not closes_only:
             return
         from app.agent_runtime.paper.queries import record_equity_snapshot
         from app.agent_runtime.paper.valuation import (
@@ -186,6 +188,8 @@ class PaperSoakRunner:
                 if now.astimezone(SHANGHAI).time() >= MARKET_CLOSE
                 else "intraday"
             )
+            if closes_only and kind != "close":
+                return
             # Only verified sessions produce observations.  Intraday points
             # require a verified trading day inside continuous trading; close
             # points require a verified trading day (a missing same-day close

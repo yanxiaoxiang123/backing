@@ -21,6 +21,16 @@ export interface OrderIntent {
   execution_mode: 'intraday_snapshot'
 }
 
+export interface PaperBuyQuote {
+  stock_code: string
+  stock_name: string | null
+  last_price: DecimalString | null
+  change_percent: DecimalString | null
+  market_at: string | null
+  usable_until: string | null
+  reason: string | null
+}
+
 export interface PreviewView {
   preview_id: string
   expires_at: string
@@ -113,6 +123,9 @@ export interface PaperPositionView {
   gross_unrealized_pnl: DecimalString | null
   missing_price_reason: string | null
   stop_loss_pct: DecimalString | null
+  stock_name?: string | null
+  unrealized_return?: DecimalString | null
+  equity_weight?: DecimalString | null
 }
 
 export interface EquityPointView {
@@ -171,6 +184,7 @@ export interface PaperRecordFilters {
   status?: string
   date_from?: string
   date_to?: string
+  stock_code?: string
   order_id?: string
   cursor?: string | null
   limit?: number
@@ -256,4 +270,27 @@ export interface PaperOrderPage {
 
 export interface PaperPositionsResponse {
   positions: PaperPositionView[]
+}
+
+export interface PaperPerformancePoint {
+  date: string
+  portfolio_return: number | null
+  benchmark_return: number | null
+}
+
+export interface PaperPerformance {
+  start_date: string | null
+  end_date: string | null
+  benchmark_code: string
+  portfolio_return: number | null
+  benchmark_return: number | null
+  excess_return: number | null
+  max_drawdown: number | null
+  beta: number | null
+  exposure_effect: number | null
+  residual_effect: number | null
+  fees: DecimalString | null
+  close_count: number
+  missing_close_count: number
+  points: PaperPerformancePoint[]
 }

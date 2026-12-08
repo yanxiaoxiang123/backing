@@ -86,29 +86,33 @@ def _check_drawdown(
     db: Session, *, threshold: float = DEFAULT_DRAWDOWN_THRESHOLD
 ) -> list[AlertDraft]:
     """组合权益自峰值回撤检查（基于最近的 equity 序列）。"""
-    from app.agent_runtime.paper.service import equity_series
+    from decimal import Decimal
 
-    end = date.today()
+    from app.agent_runtime.paper.performance import close_equity, max_drawdown
+    from app.agent_runtime.paper.queries import legacy_projection_incompatibility
+    from app.agent_runtime.paper.service import equity_series
+    from app.agent_runtime.paper.valuation import SHANGHAI
+
+    now = datetime.now(timezone.utc)
+    end = now.astimezone(SHANGHAI).date()
     start = end - timedelta(days=120)
-    series = equity_series(db, start.isoformat(), end.isoformat())
-    if len(series) < 2:
-        return []
-    peak = series[0]["equity"]
-    max_dd = 0.0
-    for point in series:
-        peak = max(peak, point["equity"])
-        if peak > 0:
-            max_dd = min(max_dd, point["equity"] / peak - 1.0)
-    if max_dd < -threshold:
+    closes = close_equity(db, start, end, now=now)
+    values = [value for value in closes.values() if value is not None]
+    if len(values) < 2 and not legacy_projection_incompatibility(db, now=now):
+        values = [Decimal(str(point["equity"])) for point in equity_series(
+            db, start.isoformat(), end.isoformat()
+        )]
+    drawdown = max_drawdown(values)
+    if drawdown is not None and drawdown > threshold:
         return [
             AlertDraft(
                 alert_type="drawdown",
                 severity="critical",
                 message=(
-                    f"模拟盘回撤 {abs(max_dd):.1%} 超过阈值 {threshold:.1%}"
+                    f"模拟盘回撤 {drawdown:.1%} 超过阈值 {threshold:.1%}"
                 ),
                 data_ref=f"drawdown:{_day_key(datetime.now(timezone.utc))}",
-                value=abs(max_dd),
+                value=drawdown,
                 threshold=threshold,
             )
         ]

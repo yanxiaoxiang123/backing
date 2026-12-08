@@ -6,6 +6,7 @@ import { describePaperError } from '../../services/paperErrors'
 import { invalidatePaperState, paperApi } from '../../services/paper'
 import { paperKeys } from '../../services/queryKeys'
 import type {
+  OrderView,
   PaperCashEventRecord,
   PaperCorporateActionRecord,
   PaperFillRecord,
@@ -14,6 +15,9 @@ import type {
 } from '../../types/paper'
 import { usePaperOrders } from '../../hooks/usePaperOrders'
 import { formatPaperMoney } from './formatMoney'
+import { formatEquityRatioPercent } from './PaperEquityChart'
+import { PaperApprovalDrawer } from './PaperApprovalDrawer'
+import { PaperRecordTools } from './PaperRecordTools'
 import { PAPER_MODE_LABELS, PAPER_SOURCE_LABELS } from './labels'
 import { RiskSettingsEditor, ratioToPercentText } from './RiskSettingsEditor'
 
@@ -27,6 +31,8 @@ export interface PaperRecordsProps {
   kind: PaperRecordTab
   /** Focus one order (from `/paper?order_id=...`); never submits anything. */
   orderId?: string | null
+  onClearOrder?: () => void
+  onSell?: (stockCode: string) => void
   /** Account-level tax disclosure, shown with corporate actions. */
   taxDisclosure?: string | null
   /** Only the visible pane may fetch/poll; hidden tabs stay quiet. */
@@ -142,7 +148,8 @@ function useCursorPages<T>({
     }
   }
 
-  return { rows, cursor, loading, error, loadMore, patch }
+  const reset = () => setChain({ scope, rows: [], cursor: baseCursor })
+  return { rows, cursor, loading, error, loadMore, patch, reset }
 }
 
 function LoadMoreButton({
@@ -197,11 +204,14 @@ function RecordQueryError({
 export function PaperRecords({
   kind,
   orderId,
+  onClearOrder,
+  onSell,
   taxDisclosure,
   active = true,
 }: PaperRecordsProps) {
   const queryClient = useQueryClient()
   const [riskCode, setRiskCode] = useState<string | null>(null)
+  const [approvalOrder, setApprovalOrder] = useState<OrderView | null>(null)
   const [cancelError, setCancelError] = useState('')
   const [cancelling, setCancelling] = useState<string | null>(null)
 
@@ -211,14 +221,19 @@ export function PaperRecords({
     enabled: kind === 'positions',
   })
 
+  const [historyFilters, setHistoryFilters] = useState<PaperRecordFilters>({})
   const orderFilters = useMemo<PaperRecordFilters>(
-    () => ({ order_id: orderId ?? undefined, limit: 50 }),
-    [orderId],
+    () => ({
+      ...(orderId ? {} : historyFilters),
+      order_id: orderId ?? undefined,
+      limit: 50,
+    }),
+    [historyFilters, orderId],
   )
   const ordersQuery = usePaperOrders(orderFilters, {
     enabled: kind === 'orders' && active,
   })
-  const orderScope = useMemo(() => `orders:${orderId ?? ''}`, [orderId])
+  const orderScope = `orders:${JSON.stringify(orderFilters)}`
   const orderPages = useCursorPages({
     scope: orderScope,
     baseRows: ordersQuery.data?.orders ?? [],
@@ -238,7 +253,10 @@ export function PaperRecords({
       : kind === 'cash-events'
         ? 'cash-events'
         : 'corporate-actions'
-  const recordFilters = useMemo<PaperRecordFilters>(() => ({ limit: 50 }), [])
+  const recordFilters = useMemo<PaperRecordFilters>(
+    () => ({ ...(kind === 'fills' ? historyFilters : {}), limit: 50 }),
+    [kind, historyFilters],
+  )
   const recordsQuery = useQuery({
     queryKey: paperKeys.records(recordKind, recordFilters),
     queryFn: () => paperApi.getRecords(recordKind, recordFilters),
@@ -318,8 +336,21 @@ export function PaperRecords({
           scroll={{ x: 'max-content' }}
           locale={emptyText('暂无持仓', positionsQuery.isLoading)}
           columns={[
-            { title: '证券', dataIndex: 'stock_code' },
-            { title: '已上市', dataIndex: 'listed_quantity' },
+            {
+              title: '证券',
+              dataIndex: 'stock_code',
+              fixed: 'left',
+              render: (code: string, row) =>
+                row.stock_name ? (
+                  <span className="paper-cell-stack">
+                    <strong>{row.stock_name}</strong>
+                    <small>{code}</small>
+                  </span>
+                ) : (
+                  code
+                ),
+            },
+            { title: '已上市', dataIndex: 'listed_quantity', align: 'right' },
             {
               title: '待上市',
               dataIndex: 'pending_quantity',
@@ -334,12 +365,58 @@ export function PaperRecords({
               render: (value: string) => formatPaperMoney(value),
             },
             {
-              title: '市值',
+              title: '现价（元）',
+              dataIndex: 'valuation_price',
+              align: 'right',
+              render: (price: string | null, row) => (
+                <span title={formatTimestamp(row.valuation_at)}>
+                  {formatPaperMoney(price)}
+                </span>
+              ),
+            },
+            {
+              title: '市值 / 权益占比',
               dataIndex: 'market_value',
-              render: (value: string | null, row) =>
-                value != null
-                  ? formatPaperMoney(value)
-                  : (row.missing_price_reason ?? '缺价'),
+              align: 'right',
+              render: (value: string | null, row) => (
+                <span
+                  className="paper-cell-stack"
+                  title={row.missing_price_reason ?? undefined}
+                >
+                  <span>{formatPaperMoney(value)}</span>
+                  <small>
+                    {formatEquityRatioPercent(row.equity_weight ?? null) ?? '—'}
+                  </small>
+                </span>
+              ),
+            },
+            {
+              title: '浮动盈亏 / 盈亏率',
+              align: 'right',
+              render: (_, row) => {
+                const amount = formatPaperMoney(row.gross_unrealized_pnl)
+                const rate = formatEquityRatioPercent(row.unrealized_return ?? null)
+                const up = Number(amount) > 0
+                return (
+                  <span className="paper-cell-stack">
+                    <span
+                      className={
+                        up
+                          ? 'paper-value-up'
+                          : Number(amount) < 0
+                            ? 'paper-value-down'
+                            : undefined
+                      }
+                    >
+                      {up ? '+' : ''}
+                      {amount}
+                    </span>
+                    <small>
+                      {rate ? `${Number.parseFloat(rate) > 0 ? '+' : ''}${rate}` : '—'}
+                    </small>
+                  </span>
+                )
+              },
             },
             {
               title: '止损距离',
@@ -348,12 +425,24 @@ export function PaperRecords({
                 value != null ? `${ratioToPercentText(value)}%` : '未设置',
             },
             {
-              title: '风险设置',
-              key: 'risk',
+              title: '操作',
+              key: 'position-actions',
               render: (_, row) => (
-                <Button size="small" onClick={() => setRiskCode(row.stock_code)}>
-                  {row.stop_loss_pct != null ? '查看风险设置' : '补充风险设置'}
-                </Button>
+                <Space size={4}>
+                  {onSell ? (
+                    <Button
+                      size="small"
+                      disabled={row.sellable_quantity <= 0}
+                      title={row.sellable_quantity <= 0 ? '没有可卖股份' : undefined}
+                      onClick={() => onSell(row.stock_code)}
+                    >
+                      卖出
+                    </Button>
+                  ) : null}
+                  <Button size="small" onClick={() => setRiskCode(row.stock_code)}>
+                    {row.stop_loss_pct != null ? '查看风险设置' : '补充风险设置'}
+                  </Button>
+                </Space>
               ),
             },
           ]}
@@ -389,8 +478,21 @@ export function PaperRecords({
             showIcon
             message={`已定位订单 ${orderId}`}
             description="仅聚焦该订单，不会自动预检、确认或撤单。"
+            action={
+              onClearOrder && (
+                <Button size="small" onClick={onClearOrder}>
+                  查看全部委托
+                </Button>
+              )
+            }
           />
         ) : null}
+        <PaperRecordTools
+          kind="orders"
+          filters={orderFilters}
+          onFilter={setHistoryFilters}
+          focused={Boolean(orderId)}
+        />
         {cancelError ? <Alert type="error" showIcon message={cancelError} /> : null}
         {orderPages.error ? (
           <Alert type="error" showIcon message={orderPages.error} />
@@ -423,7 +525,12 @@ export function PaperRecords({
                   dataIndex: 'execution_mode',
                   render: (value: string) => PAPER_MODE_LABELS[value] ?? value,
                 },
-                { title: '状态', dataIndex: 'status' },
+                {
+                  title: '状态',
+                  dataIndex: 'status',
+                  render: (value: string) =>
+                    value === 'pending_approval' ? '待审批' : value,
+                },
                 { title: '证券', dataIndex: 'stock_code' },
                 {
                   title: '方向',
@@ -455,7 +562,11 @@ export function PaperRecords({
                       const pendingApproval = row.status === 'pending_approval'
                       return (
                         <Space size={4}>
-                          {pendingApproval ? <Tag>待审批</Tag> : null}
+                          {pendingApproval && row.run_id && row.approval_id != null ? (
+                            <Button size="small" onClick={() => setApprovalOrder(row)}>
+                              查看审批
+                            </Button>
+                          ) : null}
                           <Button
                             size="small"
                             danger
@@ -484,6 +595,13 @@ export function PaperRecords({
             />
           </>
         )}
+        {approvalOrder && (
+          <PaperApprovalDrawer
+            order={approvalOrder}
+            onClose={() => setApprovalOrder(null)}
+            onDecided={orderPages.reset}
+          />
+        )}
       </section>
     )
   }
@@ -491,6 +609,13 @@ export function PaperRecords({
   if (isRecordTab && recordsQuery.isError) {
     return (
       <section aria-label={`${recordLabel}记录`} className="paper-records">
+        {kind === 'fills' && (
+          <PaperRecordTools
+            kind="fills"
+            filters={recordFilters}
+            onFilter={setHistoryFilters}
+          />
+        )}
         {kind === 'corporate-actions' ? (
           <div className="paper-records-disclosure">
             <strong>税务披露</strong>
@@ -509,6 +634,11 @@ export function PaperRecords({
   if (kind === 'fills') {
     return (
       <section aria-label="成交记录" className="paper-records">
+        <PaperRecordTools
+          kind="fills"
+          filters={recordFilters}
+          onFilter={setHistoryFilters}
+        />
         {recordPages.error ? (
           <Alert type="error" showIcon message={recordPages.error} />
         ) : null}

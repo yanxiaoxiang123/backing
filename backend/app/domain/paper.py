@@ -67,6 +67,18 @@ class PaperModel(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
+class PaperBuyQuote(PaperModel):
+    """Read-only order-form reference; expiry is not execution authorization."""
+
+    stock_code: str
+    stock_name: str | None = None
+    last_price: PositiveMoney | None = None
+    change_percent: Ratio | None = None
+    market_at: datetime | None = None
+    usable_until: datetime | None = None
+    reason: str | None = None
+
+
 class IntradayRiskTarget(PaperModel):
     stock_code: str = Field(min_length=1)
     target_weight: Ratio = Field(ge=0, le=1)
@@ -247,6 +259,9 @@ class PaperPositionView(PaperModel):
     gross_unrealized_pnl: Money | None = None
     missing_price_reason: str | None = None
     stop_loss_pct: Ratio | None = None
+    stock_name: str | None = None
+    unrealized_return: Ratio | None = None
+    equity_weight: Ratio | None = None
 
 
 class EquityPointView(PaperModel):
@@ -318,6 +333,7 @@ class PaperRecordFilters(PaperModel):
     date_from: date | None = None
     date_to: date | None = None
     order_id: str | None = None
+    stock_code: str | None = None
     #: Task 10 fixed range: a page is never larger than 100 records.
     limit: int = Field(default=50, ge=1, le=100)
 
@@ -325,6 +341,8 @@ class PaperRecordFilters(PaperModel):
     def validate_range(self):
         if self.date_from and self.date_to and self.date_from > self.date_to:
             raise ValueError("date_from must not be after date_to")
+        if self.stock_code is not None:
+            self.stock_code = normalize_stock_code(self.stock_code)
         return self
 
 

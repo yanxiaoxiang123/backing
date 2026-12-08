@@ -39,14 +39,16 @@ test('manual confirmation and cancel update freeze and order status', async ({
     positions
       .getByRole('row')
       .filter({ hasText: PAPER_CODE })
-      .getByRole('cell', { name: '2376.00', exact: true }),
+      .getByText('2376.00', { exact: true }),
   ).toBeVisible()
   const drawer = page.getByRole('dialog')
   await expect(drawer).toBeVisible()
-  await expect(drawer.getByLabel('证券代码')).toHaveValue(PAPER_CODE)
+  await expect(drawer.getByText(`浦发银行 · ${PAPER_CODE}`)).toBeVisible()
+  await expect(drawer.getByLabel('限价（元）')).toHaveValue('10')
+  expect(state.requests.preview).toBe(0)
 
   await drawer.getByLabel('数量（股）').fill('100')
-  await drawer.getByLabel('限价（元）').fill('10.0000')
+  await expect(drawer.getByText('1000.00', { exact: true })).toBeVisible()
   await drawer.getByRole('button', { name: '预检' }).click()
 
   await expect(drawer.getByText('预计费用合计')).toBeVisible()
@@ -85,6 +87,34 @@ test('manual confirmation and cancel update freeze and order status', async ({
   ).toBeVisible()
 })
 
+test('buy drawer searches by stock name and code and replaces the previous limit', async ({
+  page,
+}, testInfo) => {
+  const state = await mockPaperTradingApi(page)
+  await page.goto('/paper')
+  await page.getByRole('button', { name: '模拟买入' }).click()
+  const drawer = page.getByRole('dialog')
+  const search = drawer.getByRole('combobox', { name: '证券代码' })
+  await search.fill('浦发')
+  await page.getByText('sh.600000 - 浦发银行', { exact: true }).click()
+  await expect(drawer.getByLabel('限价（元）')).toHaveValue('10')
+  await drawer.getByLabel('限价（元）').fill('9.8')
+  await drawer.getByLabel('数量（股）').fill('100')
+  await search.fill('000002')
+  await page.getByText('sz.000002 - 万科A', { exact: true }).click()
+  await expect(drawer.getByText('万科A · sz.000002')).toBeVisible()
+  await expect(drawer.getByText('-1.50%', { exact: true })).toBeVisible()
+  await expect(drawer.getByLabel('限价（元）')).toHaveValue('7.1')
+  await expect(drawer.getByLabel('数量（股）')).toHaveValue('')
+  expect(state.requests.preview).toBe(0)
+  expect(state.requests.confirm).toBe(0)
+  for (const width of [1440, 768, 390]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect(drawer.getByRole('button', { name: '预检' })).toBeVisible()
+    await drawer.screenshot({ path: testInfo.outputPath(`buy-drawer-${width}.png`) })
+  }
+})
+
 test('agent approval updates the linked account and order record', async ({ page }) => {
   const state = await mockPaperTradingApi(page)
   await page.goto('/workspace?run_id=run-paper&panel=risk')
@@ -111,6 +141,94 @@ test('agent approval updates the linked account and order record', async ({ page
   const row = page.locator('tr', { hasText: AGENT_ORDER_ID })
   await expect(row).toContainText('open')
   await expect.poll(() => state.summary.reserved_cash).toBe('1005.0100')
+})
+
+test('paper records can review an Agent order from the paper page', async ({
+  page,
+}) => {
+  const state = await mockPaperTradingApi(page)
+  await page.goto(`/paper?order_id=${AGENT_ORDER_ID}`)
+  await page.getByRole('button', { name: '查看审批' }).click()
+  const dialog = page.getByRole('dialog', { name: '审批模拟委托' })
+  await expect(dialog.getByText('buy 100 股 sh.600000 限价 10.0000')).toBeVisible()
+  expect(state.requests.decisions).toBe(0)
+  await dialog.getByRole('button', { name: '批准（仅模拟盘）' }).click()
+  await expect(dialog.getByText('审批结果已由服务端确认并刷新模拟盘。')).toBeVisible()
+  expect(state.requests.decisions).toBe(1)
+  await expect(page.locator(`tr[data-row-key="${AGENT_ORDER_ID}"]`)).toContainText(
+    'open',
+  )
+})
+
+test('shows comparable returns and allows reading risk alerts', async ({
+  page,
+}, testInfo) => {
+  await mockPaperTradingApi(page)
+  await page.route('**/api/v1/paper/performance?*', (route) =>
+    route.fulfill({
+      json: {
+        start_date: '2026-11-16',
+        end_date: '2026-11-18',
+        benchmark_code: 'sh.000300',
+        portfolio_return: 0.03,
+        benchmark_return: 0.05,
+        excess_return: -0.02,
+        max_drawdown: 0,
+        beta: null,
+        exposure_effect: null,
+        residual_effect: null,
+        fees: '10.1234',
+        close_count: 2,
+        missing_close_count: 1,
+        points: [
+          { date: '2026-11-16', portfolio_return: 0, benchmark_return: 0 },
+          { date: '2026-11-17', portfolio_return: null, benchmark_return: 0.02 },
+          { date: '2026-11-18', portfolio_return: 0.03, benchmark_return: 0.05 },
+        ],
+      },
+    }),
+  )
+  let read = false
+  await page.route('**/api/v1/paper/alerts', (route) =>
+    route.fulfill({
+      json: {
+        alerts: [
+          {
+            id: 42,
+            severity: 'warning',
+            alert_type: 'cost_anomaly',
+            message: '模拟交易费用超出阈值',
+            is_read: read,
+          },
+        ],
+      },
+    }),
+  )
+  await page.route('**/api/v1/paper/alerts/42/read', (route) => {
+    read = true
+    return route.fulfill({ json: { ok: true } })
+  })
+  await page.goto('/paper')
+  await page.getByRole('tab', { name: '收益与归因' }).click()
+  await expect(page.getByText('-2.00 个百分点', { exact: true })).toBeVisible()
+  await expect(page.getByText(/1 个已知收盘估值缺口/)).toBeVisible()
+  await page.getByText('查看逐日数据').click()
+  await expect(page.getByRole('row', { name: /2026-11-17/ })).toContainText('—')
+  await page.getByText('查看逐日数据').click()
+  const performance = page.getByRole('region', { name: '模拟盘收益与归因' })
+  for (const width of [1440, 768, 390]) {
+    await page.setViewportSize({ width, height: 900 })
+    await performance.evaluate((element) => element.scrollIntoView({ block: 'center' }))
+    await performance.screenshot({
+      path: testInfo.outputPath(`performance-${width}.png`),
+    })
+  }
+  await page.getByRole('button', { name: '更多', exact: true }).click()
+  await page.getByRole('option', { name: '风险告警' }).click()
+  await page.getByRole('checkbox', { name: /仅看未读/ }).check()
+  await expect(page.getByText('模拟交易费用超出阈值')).toBeVisible()
+  await page.getByRole('button', { name: '标记已读' }).click()
+  await expect(page.getByText('最近告警中没有未读记录')).toBeVisible()
 })
 
 test('risk setting save surfaces a version conflict without overwriting', async ({

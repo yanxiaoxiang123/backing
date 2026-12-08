@@ -29,6 +29,7 @@ from app.auth import get_authenticated_actor, get_current_api_key
 from app.config import get_db
 from app.domain.paper import PaperRecordFilters
 from app.models.market_data import TradingSession
+from app.models.models import Stock
 from app.models.paper_trading import (
     PaperAccount,
     PaperCashEvent,
@@ -565,6 +566,25 @@ def test_equity_observation_requires_verified_session_and_close(
     assert complete.total_equity == Decimal("1001200.0000")
 
 
+def test_daily_open_runner_records_only_verified_close(paper_db, paper_clock, monkeypatch):
+    _account(paper_db, mode="daily_open")
+    _session(paper_db, TODAY)
+    monkeypatch.setattr(
+        "app.agent_runtime.paper.control.run_paper_engine_cycle",
+        lambda *args, **kwargs: {"mode": "daily_open"},
+    )
+    runner = PaperSoakRunner(clock=paper_clock)
+    runner._run_cycle(paper_db)
+    assert paper_db.query(PaperEquitySnapshot).count() == 0
+
+    paper_clock.set(datetime(2026, 11, 17, 7, 10, tzinfo=timezone.utc))
+    runner._run_cycle(paper_db)
+    close = paper_db.query(PaperEquitySnapshot).one()
+    assert close.kind == "daily_close"
+    assert close.complete
+    assert close.total_equity == Decimal("1000000.0000")
+
+
 def test_stable_cursor_same_timestamp_no_duplicates(paper_db):
     db = paper_db
     _account(db)
@@ -845,6 +865,7 @@ def test_summary_and_record_routes_return_resource_wrappers(paper_db, api):
     _position(db, CODE, listed=100, total_cost="1000.0000")
     _quote_evidence(db, CODE, "12.0000", at=NOW - timedelta(minutes=1))
     _entitlement(db, receivable="0.0000")
+    db.add(Stock(code=CODE, name="浦发银行", market="sh"))
     db.commit()
 
     summary = api.get("/api/v1/paper/summary")
@@ -861,6 +882,9 @@ def test_summary_and_record_routes_return_resource_wrappers(paper_db, api):
     positions = api.get("/api/v1/paper/positions")
     assert positions.status_code == 200, positions.text
     assert positions.json()["positions"][0]["stock_code"] == CODE
+    assert positions.json()["positions"][0]["stock_name"] == "浦发银行"
+    assert positions.json()["positions"][0]["unrealized_return"] == "0.2000"
+    assert positions.json()["positions"][0]["equity_weight"] == "0.0012"
 
     for path, key in (
         ("/api/v1/paper/fills", "fills"),
@@ -897,6 +921,55 @@ def test_summary_and_record_routes_return_resource_wrappers(paper_db, api):
 
 # ---------------------------------------------------------------------------
 # Cleanup: query contract for partial points, filters, cursors and fills meta
+
+
+def test_performance_aligns_index_to_account_window_and_keeps_gaps(paper_db, api, monkeypatch):
+    _account(paper_db)
+    _snapshot(paper_db, day=date(2026, 11, 10), equity="1200000")
+    _snapshot(paper_db, day=date(2026, 11, 11), equity="1400000")
+    _snapshot(paper_db, day=date(2026, 11, 12), equity="1000000", complete=False)
+    _snapshot(paper_db, day=date(2026, 11, 13), equity="1260000")
+    _snapshot(paper_db, day=date(2026, 11, 13), equity="1000000", kind="intraday")
+    closes = {9: 100, 10: 200, 11: 205, 12: 210, 13: 220, 16: 300}
+    monkeypatch.setattr(
+        "app.services.research_data.fetch_index_kline",
+        lambda *_: {"payload": {"kline": [
+            {"date": f"2026-11-{day:02}", "close": close} for day, close in closes.items()
+        ]}},
+    )
+    params = {"date_from": "2026-11-09", "date_to": "2026-11-16"}
+    result = api.get("/api/v1/paper/performance", params=params)
+    assert result.status_code == 200, result.text
+    body = result.json()
+    assert body["start_date"] == "2026-11-10"
+    assert body["end_date"] == "2026-11-13"
+    assert body["portfolio_return"] == pytest.approx(0.05)
+    assert body["benchmark_return"] == pytest.approx(0.10)
+    assert body["excess_return"] == pytest.approx(-0.05)
+    assert body["max_drawdown"] == pytest.approx(0.10)
+    assert body["points"][2]["portfolio_return"] is None
+
+    del closes[13]
+    body = api.get("/api/v1/paper/performance", params=params).json()
+    assert body["portfolio_return"] == pytest.approx(0.05)
+    assert body["benchmark_return"] is None
+    assert body["excess_return"] is None
+    assert body["beta"] is None
+
+
+def test_record_stock_filter_applies_before_cursor_pagination(paper_db, api):
+    for order_id, code in [("a", CODE), ("b", CODE), ("c", OTHER)]:
+        paper_db.add(PaperOrder(order_id=order_id, stock_code=code, side="buy", quantity=100,
+                                limit_price=Decimal("10"), source="manual", status="open"))
+    paper_db.commit()
+    params = {"stock_code": "600000", "limit": 1}
+    response = api.get("/api/v1/paper/orders", params=params)
+    assert response.status_code == 200, response.text
+    page = response.json()
+    assert [order["order_id"] for order in page["orders"]] == ["b"]
+    assert api.get("/api/v1/paper/orders", params={
+        **params, "stock_code": OTHER, "cursor": page["next_cursor"]
+    }).status_code == 422
 # ---------------------------------------------------------------------------
 
 

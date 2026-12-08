@@ -13,6 +13,7 @@ vi.mock('../../services/paper', () => ({
     previewOrder: vi.fn(),
     confirmOrder: vi.fn(),
     getRiskSettings: vi.fn(),
+    getBuyQuote: vi.fn(),
   },
   invalidatePaperState: vi.fn(),
 }))
@@ -21,6 +22,19 @@ const mockedPreview = vi.mocked(paperApi.previewOrder)
 const mockedConfirm = vi.mocked(paperApi.confirmOrder)
 const mockedSettings = vi.mocked(paperApi.getRiskSettings)
 const mockedInvalidate = vi.mocked(invalidatePaperState)
+const mockedQuote = vi.mocked(paperApi.getBuyQuote)
+
+function buyQuote(price = '10.2500', usable = true) {
+  return {
+    stock_code: 'sh.600000',
+    stock_name: '浦发银行',
+    last_price: price,
+    change_percent: '2.5000',
+    market_at: new Date(Date.now() - 1000).toISOString(),
+    usable_until: usable ? new Date(Date.now() + 9000).toISOString() : null,
+    reason: usable ? null : 'quote_age_out_of_bounds',
+  }
+}
 
 const order: OrderView = {
   order_id: 'mo-1',
@@ -122,6 +136,7 @@ function renderDrawer(
       side={props.side ?? 'buy'}
       onClose={onClose}
       onCompleted={props.onCompleted}
+      availableCash="1000000.0000"
     />,
     { wrapper: Wrapper },
   )
@@ -146,6 +161,7 @@ beforeEach(() => {
   mockedConfirm.mockReset()
   mockedSettings.mockReset()
   mockedInvalidate.mockReset()
+  mockedQuote.mockReset().mockResolvedValue(buyQuote('10.2500', false))
   mockedSettings.mockResolvedValue({ version: 3, stops: { 'sh.600000': '0.0500' } })
   mockedInvalidate.mockResolvedValue(undefined)
 })
@@ -338,18 +354,66 @@ describe('PaperOrderDrawer', () => {
     expect(screen.queryByText(/委托已报/)).not.toBeInTheDocument()
   })
 
-  it('test_click_fill_current_price_does_not_submit', async () => {
-    mockedPreview.mockResolvedValue(preview())
+  it('prefills a fresh buy quote before preview and preserves manual limits during updates', async () => {
+    mockedQuote.mockResolvedValueOnce(buyQuote()).mockResolvedValue(buyQuote('10.3000'))
+    const { client } = renderDrawer()
+    const user = userEvent.setup()
+    const price = screen.getByLabelText('限价（元）')
+    await waitFor(() => expect(price).toHaveValue('10.25'))
+    expect(screen.getByText(/浦发银行/)).toBeInTheDocument()
+    expect(screen.getByLabelText('数量（股）')).toHaveValue('')
+    expect(mockedPreview).not.toHaveBeenCalled()
+    await fillIntent(user, '1000', '9')
+
+    await act(async () =>
+      client.invalidateQueries({ queryKey: ['paper', 'buy-quote'] }),
+    )
+    expect(await screen.findByText('10.30 元')).toBeInTheDocument()
+    expect(price).toHaveValue('9')
+    await user.click(screen.getByRole('button', { name: '填入当前价' }))
+
+    expect(price).toHaveValue('10.3')
+    expect(mockedPreview).not.toHaveBeenCalled()
+    expect(mockedConfirm).not.toHaveBeenCalled()
+  })
+
+  it('does not overwrite a limit entered while the first quote is still loading', async () => {
+    let releaseQuote: (quote: ReturnType<typeof buyQuote>) => void = () => undefined
+    mockedQuote.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseQuote = resolve
+        }),
+    )
     renderDrawer()
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText('限价（元）'), '9.88')
+
+    await act(async () => releaseQuote(buyQuote()))
+
+    expect(await screen.findByText('10.25 元')).toBeInTheDocument()
+    expect(screen.getByLabelText('限价（元）')).toHaveValue('9.88')
+    expect(mockedPreview).not.toHaveBeenCalled()
+  })
+
+  it('does not default to an old quote and leaves manual limits available', async () => {
+    renderDrawer()
+    expect(await screen.findByText(/报价已过期/)).toBeInTheDocument()
+    expect(screen.getByLabelText('限价（元）')).toHaveValue('')
+    expect(screen.getByRole('button', { name: '填入当前价' })).toBeDisabled()
+    expect(mockedPreview).not.toHaveBeenCalled()
+  })
+
+  it('keeps the sell drawer unchanged: it can copy the price after a preview', async () => {
+    mockedPreview.mockResolvedValue(preview())
+    renderDrawer({ side: 'sell' })
     const user = userEvent.setup()
     await fillIntent(user, '1000', '9.00')
     await user.click(screen.getByRole('button', { name: '预检' }))
-    await screen.findByRole('button', { name: '确认模拟买入' })
-
+    await screen.findByRole('button', { name: '确认模拟卖出' })
     await user.click(screen.getByRole('button', { name: '填入当前价' }))
-
     expect(screen.getByLabelText('限价（元）')).toHaveValue('10.25')
-    expect(mockedPreview).toHaveBeenCalledTimes(1)
+    expect(mockedQuote).not.toHaveBeenCalled()
     expect(mockedConfirm).not.toHaveBeenCalled()
   })
 
@@ -512,7 +576,13 @@ describe('PaperOrderDrawer', () => {
           <button type="button" onClick={() => setStock('sz.000002')}>
             切换证券
           </button>
-          <PaperOrderDrawer open stockCode={stock} side="buy" onClose={vi.fn()} />
+          <PaperOrderDrawer
+            open
+            stockCode={stock}
+            side="buy"
+            availableCash="1000000.0000"
+            onClose={vi.fn()}
+          />
         </>
       )
     }
@@ -525,7 +595,7 @@ describe('PaperOrderDrawer', () => {
     await user.click(screen.getByRole('button', { name: '预检' }))
 
     await user.click(screen.getByRole('button', { name: '切换证券' }))
-    expect(screen.getByLabelText('证券代码')).toHaveValue('sz.000002')
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('模拟买入委托 · sz.000002')
     expect(screen.getByLabelText('数量（股）')).toHaveValue('')
 
     await act(async () => releasePreview(preview()))

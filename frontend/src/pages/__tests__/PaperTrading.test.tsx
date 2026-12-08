@@ -25,6 +25,7 @@ vi.mock('../../services/paper', () => ({
   paperApi: {
     getSummary: vi.fn(),
     getPositions: vi.fn(),
+    getBuyQuote: vi.fn(),
     getOrders: vi.fn(),
     getRecords: vi.fn(),
     getRiskSettings: vi.fn(),
@@ -284,6 +285,17 @@ function renderStockChart(code = 'sh.600000') {
 
 beforeEach(() => {
   vi.mocked(paperApi.getSummary).mockReset().mockResolvedValue(summary())
+  vi.mocked(paperApi.getBuyQuote)
+    .mockReset()
+    .mockImplementation(async (code) => ({
+      stock_code: code,
+      stock_name: '浦发银行',
+      last_price: null,
+      change_percent: null,
+      market_at: null,
+      usable_until: null,
+      reason: 'quote_missing',
+    }))
   vi.mocked(paperApi.getPositions)
     .mockReset()
     .mockResolvedValue({ positions: [position] })

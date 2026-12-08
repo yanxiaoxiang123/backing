@@ -420,6 +420,31 @@ export async function mockPaperTradingApi(
       return json(state.summary)
     }
     if (path.endsWith('/paper/positions')) return json({ positions: state.positions })
+    if (path.endsWith('/stocks')) {
+      const stocks = [
+        { id: 1, code: PAPER_CODE, name: '浦发银行', market: 'sh' },
+        { id: 2, code: 'sz.000002', name: '万科A', market: 'sz' },
+      ]
+      const filter = url.searchParams.get('search') ?? ''
+      return json(
+        stocks.filter(
+          (stock) => stock.code.includes(filter) || stock.name.includes(filter),
+        ),
+      )
+    }
+    if (path.endsWith('/paper/quote')) {
+      const code = url.searchParams.get('stock_code')
+      const isSecond = code === 'sz.000002'
+      return json({
+        stock_code: code,
+        stock_name: isSecond ? '万科A' : '浦发银行',
+        last_price: isSecond ? '7.1000' : '10.0000',
+        change_percent: isSecond ? '-1.5000' : '1.0000',
+        market_at: new Date(Date.now() - 1000).toISOString(),
+        usable_until: new Date(Date.now() + 9000).toISOString(),
+        reason: null,
+      })
+    }
     if (path.endsWith('/paper/equity'))
       return json({
         points: [

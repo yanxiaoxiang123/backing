@@ -7,9 +7,11 @@ import type {
   HistoricalCompanyAction,
   OrderIntent,
   OrderView,
+  PaperBuyQuote,
   PaperControlView,
   PaperOrderFilters,
   PaperOrderPage,
+  PaperPerformance,
   PaperPositionsResponse,
   PaperRecordFilters,
   PaperRecordKind,
@@ -30,6 +32,7 @@ function pageParams(
     'status',
     'date_from',
     'date_to',
+    'stock_code',
     'order_id',
     'cursor',
   ]) {
@@ -47,6 +50,15 @@ function pageParams(
  * number，避免二进制浮点进入可用资金、费用或执行规则。
  */
 export const paperApi = {
+  async getBuyQuote(stockCode: string, signal?: AbortSignal): Promise<PaperBuyQuote> {
+    const response = await api.get<PaperBuyQuote>('/paper/quote', {
+      params: { stock_code: stockCode },
+      signal,
+      timeout: 10_000,
+    })
+    return response.data
+  },
+
   async previewOrder(intent: OrderIntent): Promise<PreviewView> {
     const response = await api.post<PreviewView>('/paper/orders/preview', intent)
     return response.data
@@ -127,6 +139,13 @@ export const paperApi = {
   ): Promise<PaperRecordPage> {
     const response = await api.get<PaperRecordPage>(`/paper/${kind}`, {
       params: pageParams(filters),
+    })
+    return response.data
+  },
+
+  async getPerformance(dateFrom: string, dateTo: string): Promise<PaperPerformance> {
+    const response = await api.get<PaperPerformance>('/paper/performance', {
+      params: { date_from: dateFrom, date_to: dateTo },
     })
     return response.data
   },

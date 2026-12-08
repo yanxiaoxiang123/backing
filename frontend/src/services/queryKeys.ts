@@ -80,6 +80,9 @@ export const paperKeys = {
   all: ['paper'] as const,
   summary: () => [...paperKeys.all, 'summary'] as const,
   positions: () => [...paperKeys.all, 'positions'] as const,
+  buyQuote: (code: string) => [...paperKeys.all, 'buy-quote', code] as const,
+  performance: (start: string, end: string) =>
+    [...paperKeys.all, 'performance', start, end] as const,
   orders: (filters: PaperOrderFilters) =>
     [...paperKeys.all, 'orders', filters] as const,
   ordersAll: () => [...paperKeys.all, 'orders'] as const,

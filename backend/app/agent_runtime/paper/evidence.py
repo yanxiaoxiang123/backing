@@ -37,7 +37,14 @@ from app.agent_runtime.paper.contracts import (
     SecurityRules,
 )
 from app.agent_runtime.paper.corporate_actions import load_corporate_action_bundle
+from app.agent_runtime.paper.intraday_rules import (
+    AFTERNOON_END,
+    MAX_QUOTE_AGE_SECONDS,
+    MORNING_END,
+    qualify_quote,
+)
 from app.agent_runtime.paper.money import money
+from app.domain.paper import PaperBuyQuote
 from app.domain.stock_codes import normalize_stock_code
 from app.models.market_data import (
     MarketDailyBar,
@@ -45,6 +52,7 @@ from app.models.market_data import (
     SecurityObservation,
     TradingSession,
 )
+from app.models.models import Stock
 from app.models.paper_trading import PaperAccount
 from app.services.market_data import (
     digest,
@@ -52,7 +60,12 @@ from app.services.market_data import (
     open_sessions,
     session_statuses,
 )
-from app.services.realtime_service import STATUS_OK, FetchResult, realtime_service
+from app.services.realtime_service import (
+    STATUS_OK,
+    STATUS_UNAVAILABLE,
+    FetchResult,
+    realtime_service,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -258,6 +271,48 @@ def _quotes_from_envelope(
             # Malformed or missing per-security fields never become evidence.
             continue
     return quotes
+
+
+def get_buy_quote(
+    db: Session, code: str, *, clock: Callable[[], datetime]
+) -> PaperBuyQuote:
+    """Return a limit-entry suggestion, without touching the order ledger."""
+    try:
+        result = realtime_service.fetch_quotes([code])
+    except Exception:  # provider isolation, as in execution-facts loading
+        logger.warning("Order form quote fetch failed", exc_info=True)
+        result = None
+    observed_at = _to_utc(clock())
+    stock_name = db.query(Stock.name).filter(Stock.code == code).scalar()
+    if result is None or result.status == STATUS_UNAVAILABLE:
+        return PaperBuyQuote(stock_code=code, stock_name=stock_name, reason="quote_provider_unavailable")
+    if result.stale:
+        return PaperBuyQuote(stock_code=code, stock_name=stock_name, reason="quote_not_fresh")
+    if result.provider != SUPPORTED_PROVIDER:
+        return PaperBuyQuote(stock_code=code, stock_name=stock_name, reason="quote_provider_unsupported")
+    quote = _quotes_from_envelope(result, (code,), observed_at).get(code)
+    if quote is None:
+        return PaperBuyQuote(stock_code=code, stock_name=stock_name, reason="quote_missing")
+
+    market_name = (quote.raw_payload or {}).get("name")
+    qualification = qualify_quote(None, quote, now=observed_at)
+    usable_until = None
+    if qualification.kind == "baseline":
+        local = observed_at.astimezone(SHANGHAI)
+        close = MORNING_END if local.hour < 12 else AFTERNOON_END
+        session_end = datetime.combine(local.date(), close, tzinfo=SHANGHAI)
+        usable_until = min(
+            quote.market_at + timedelta(seconds=int(MAX_QUOTE_AGE_SECONDS)), session_end
+        )
+    return PaperBuyQuote(
+        stock_code=code,
+        stock_name=stock_name or (market_name if isinstance(market_name, str) else None),
+        last_price=quote.last_price,
+        change_percent=(quote.last_price / quote.previous_close - 1) * 100,
+        market_at=quote.market_at,
+        usable_until=usable_until,
+        reason=qualification.reason,
+    )
 
 
 def _is_main_board(stock_code: str) -> bool:

@@ -25,6 +25,8 @@ import {
 } from '../components/paper/PaperEquityChart'
 import { PaperOrderDrawer } from '../components/paper/PaperOrderDrawer'
 import { PaperRecords, type PaperRecordTab } from '../components/paper/PaperRecords'
+import { PaperPerformancePanel } from '../components/paper/PaperPerformancePanel'
+import { AlertsPanel } from '../components/agent/AlertsPanel'
 import { formatPaperMoney } from '../components/paper/formatMoney'
 import { PAPER_MODE_LABELS } from '../components/paper/labels'
 import { normalizeStockCode } from '../utils/stockIdentity'
@@ -58,7 +60,7 @@ export default function PaperTrading() {
         ? `状态未知（${getApiErrorMessage(summaryQuery.error)}）`
         : '读取模式中'
 
-  const [activeTab, setActiveTab] = useState<PaperRecordTab>(
+  const [activeTab, setActiveTab] = useState<PaperRecordTab | 'performance' | 'alerts'>(
     orderId ? 'orders' : 'positions',
   )
   const [selectedMode, setSelectedMode] = useState<ExecutionMode | null>(null)
@@ -380,14 +382,19 @@ export default function PaperTrading() {
 
       <section className="paper-records-panel" aria-label="账户记录">
         <Tabs
+          more={{ icon: <span>更多</span>, trigger: 'click' }}
           activeKey={activeTab}
-          onChange={(key) => setActiveTab(key as PaperRecordTab)}
+          onChange={(key) => setActiveTab(key as typeof activeTab)}
           items={[
             {
               key: 'positions',
               label: '持仓',
               children: (
-                <PaperRecords kind="positions" active={activeTab === 'positions'} />
+                <PaperRecords
+                  kind="positions"
+                  active={activeTab === 'positions'}
+                  onSell={(code) => openTrade('sell', code)}
+                />
               ),
             },
             {
@@ -397,6 +404,16 @@ export default function PaperTrading() {
                 <PaperRecords
                   kind="orders"
                   orderId={orderId}
+                  onClearOrder={() =>
+                    setSearchParams(
+                      (current) => {
+                        const next = new URLSearchParams(current)
+                        next.delete('order_id')
+                        return next
+                      },
+                      { replace: true },
+                    )
+                  }
                   active={activeTab === 'orders'}
                 />
               ),
@@ -424,6 +441,16 @@ export default function PaperTrading() {
                 />
               ),
             },
+            {
+              key: 'performance',
+              label: '收益与归因',
+              children: <PaperPerformancePanel active={activeTab === 'performance'} />,
+            },
+            {
+              key: 'alerts',
+              label: '风险告警',
+              children: <AlertsPanel showUnreadFilter />,
+            },
           ]}
         />
       </section>
@@ -436,6 +463,7 @@ export default function PaperTrading() {
         onCompleted={handleOrderCompleted}
         matchingModel={summary?.matching_model}
         taxDisclosure={summary?.tax_disclosure}
+        availableCash={summary?.available_cash ?? null}
       />
     </div>
   )

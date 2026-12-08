@@ -13,7 +13,7 @@ import logging
 from datetime import date, datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
@@ -38,6 +38,7 @@ from app.domain.paper import (
     IntradayRunRiskRequest,
     OrderIntentRequest,
     OrderSource,
+    PaperBuyQuote,
     PaperRecordFilters,
     RiskSettingsView,
     SaveRiskSettingRequest,
@@ -108,6 +109,7 @@ def _record_filters(
     date_from: date | None,
     date_to: date | None,
     order_id: str | None,
+    stock_code: str | None = None,
 ) -> PaperRecordFilters:
     try:
         return PaperRecordFilters(
@@ -117,6 +119,7 @@ def _record_filters(
             date_from=date_from,
             date_to=date_to,
             order_id=order_id,
+            stock_code=stock_code,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -481,6 +484,24 @@ def save_paper_risk_setting(
     return _risk_settings_payload(snapshot)
 
 
+@router.get("/paper/quote", response_model=PaperBuyQuote)
+def get_paper_buy_quote(
+    response: Response,
+    stock_code: str = Query(min_length=1, max_length=32),
+    db: Session = Depends(get_db),
+    _: str = Depends(get_current_api_key),
+) -> PaperBuyQuote:
+    from app.agent_runtime.paper.evidence import get_buy_quote
+    from app.domain.stock_codes import normalize_stock_code
+
+    try:
+        code = normalize_stock_code(stock_code)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    response.headers["Cache-Control"] = "no-store"
+    return get_buy_quote(db, code, clock=_now_utc)
+
+
 @router.post("/paper/orders/preview")
 def preview_paper_order(
     body: OrderIntentRequest,
@@ -579,6 +600,7 @@ def get_paper_positions(
 
 @router.get("/paper/fills")
 def get_paper_fills(
+    stock_code: str | None = None,
     source: OrderSource | None = None,
     mode: ExecutionMode | None = None,
     status: str | None = None,
@@ -597,6 +619,7 @@ def get_paper_fills(
         date_from=date_from,
         date_to=date_to,
         order_id=order_id,
+        stock_code=stock_code,
     )
     return _record_page(
         db,
@@ -762,6 +785,7 @@ def get_paper_engine_health(
 
 @router.get("/paper/orders")
 def get_paper_orders(
+    stock_code: str | None = None,
     status: str | None = None,
     source: OrderSource | None = None,
     mode: ExecutionMode | None = None,
@@ -777,7 +801,7 @@ def get_paper_orders(
 
     if all(
         value is None
-        for value in (source, mode, date_from, date_to, order_id, cursor, limit)
+        for value in (stock_code, source, mode, date_from, date_to, order_id, cursor, limit)
     ):
         return {"orders": paper_service.list_orders(db, status=status)}
     filters = _record_filters(
@@ -787,6 +811,7 @@ def get_paper_orders(
         date_from=date_from,
         date_to=date_to,
         order_id=order_id,
+        stock_code=stock_code,
     )
     return _record_page(
         db,
@@ -832,6 +857,21 @@ def get_paper_events(
             for e in cash_events
         ],
     }
+
+
+@router.get("/paper/performance")
+def get_paper_performance(
+    date_from: date,
+    date_to: date,
+    db: Session = Depends(get_db),
+    _: str = Depends(get_current_api_key),
+) -> dict[str, Any]:
+    """Account-wide close-to-close performance; no legacy ledger reconstruction."""
+    from app.agent_runtime.paper.performance import account_performance
+
+    if not 0 <= (date_to - date_from).days <= 365:
+        raise HTTPException(status_code=422, detail="请选择不超过 366 个自然日的有效区间")
+    return account_performance(db, date_from, date_to, now=_now_utc())
 
 
 @router.get("/paper/attribution")
